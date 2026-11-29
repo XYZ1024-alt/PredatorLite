@@ -1,0 +1,182 @@
+---
+title: Performance & Startup Evidence
+description: Fixed PHN16-71 reference-machine benchmark policy, CI Dry smoke vs local benchmarks, Tray/Shell/Critical/Deferred startup measurements, balanced ReadyToRun evidence, and Native AOT audit status.
+---
+
+import { Aside, Card, CardGrid, LinkCard, TabItem, Tabs } from '@astrojs/starlight/components';
+
+PredatorLite treats performance as an engineering discipline grounded in reproducible on-device evidence, never at the expense of hardware safety or verification ordering.
+
+## Measurement Policy & Safety Guardrails
+
+- **Fixed reference machine:** All release performance gates run on one fixed **Acer Predator PHN16-71 / BIOS V1.20** reference machine on Windows 11 24H2 x64, with consistent power source, Windows power plan, and closed background work.
+- **Hosted CI is smoke-only:** GitHub-hosted CI executes only the BenchmarkDotNet `Dry` smoke job to verify benchmarks compile and execute cleanly. Hosted runner timing is **never** used as a release gate.
+- **No safety shortcuts for speed:** Never alter hardware-write ordering, `FanGuard` coverage, process priority, GC mode, or undocumented JIT flags to chase a benchmark number. Normal startup must still complete identity, profile, BIOS, power, backend, capability, and read-back verification before performing its one allowed operating-mode restore.
+
+## Microbenchmarks
+
+`benchmarks/PredatorLite.Benchmarks` isolates four hot paths:
+
+- plain and encrypted `AASSvc` packet encoding plus plain packet decoding;
+- direct UTF-8 parsing of plain and encrypted Acer System Monitor (`ASMSvc`) responses;
+- allocation-free evaluation of an already validated, ordered fan curve;
+- primary and fallback telemetry snapshot merging.
+
+<Tabs>
+<TabItem label="CI Dry Smoke">
+
+```powershell
+dotnet run --project benchmarks\PredatorLite.Benchmarks\PredatorLite.Benchmarks.csproj -c Release --no-build -- --job Dry --filter "*"
+```
+
+</TabItem>
+<TabItem label="Local Short Measurement">
+
+```powershell
+dotnet run --project benchmarks\PredatorLite.Benchmarks\PredatorLite.Benchmarks.csproj -c Release -- --job Short --filter "*"
+```
+
+</TabItem>
+</Tabs>
+
+`BenchmarkDotNet.Artifacts` is generated output and must never be committed.
+
+## Startup Telemetry & Measurement Scopes
+
+PredatorLite emits `EventSource` provider **`PredatorLite-Startup`** (event ID `1`) using high-resolution QPC timestamps for these lifecycle milestones:
+
+- `process-start` -> `primary-instance` -> `xaml-start` -> `localization-ready` -> `window-created`
+- `tray-ready` (before any shell on hidden startup; after `shell-ready` on visible startup)
+- `shell-ready` (when the first visible `MainShell` rendering tick begins)
+- `critical-ready` / `critical-failed`
+- `deferred-ready` / `deferred-failed`
+- `redirect-activated` (when a redirected secondary launch reaches the primary window)
+
+### `build/measure-startup.ps1` Scopes
+
+`build/measure-startup.ps1` attaches over a private named pipe and collects the same QPC timestamps across four scopes:
+
+| Scope | Hardware writes? | Requirements & isolation | What it measures |
+| --- | --- | --- | --- |
+| **`Tray`** | None (`--startup-tray-only`) | Safe beside a running developer instance (isolated measurement instance key) | Hidden window and tray creation (`tray-ready`), stopping before settings-driven hardware initialization |
+| **`Shell`** | None (`--startup-tray-only`) | Safe beside a running developer instance (isolated measurement instance key) | Visible Home shell entry into its first rendering tick (`shell-ready`) |
+| **`Critical`** | May restore saved operating mode | Requires `-AllowHardwareInitialization`, closed existing instance, fixed `PHN16-71` V1.20 machine | Full critical path through `critical-ready` |
+| **`Deferred`** | May restore saved operating mode | Requires `-AllowHardwareInitialization`, closed existing instance, fixed `PHN16-71` V1.20 machine | Full critical plus deferred probe/telemetry readiness (`deferred-ready`) |
+
+### Capturing & Comparing Startup Runs
+
+```powershell
+# Measure 15 iterations (excluding 2 warmups) on the ReadyToRun publish layout
+.\build\measure-startup.ps1 `
+  -Executable .\publish\win-x64\PredatorLite.exe `
+  -Scope Tray `
+  -WarmupIterations 2 `
+  -Iterations 15 `
+  -OutputPath .\artifacts\performance\startup-r2r-tray.json
+
+# Compare candidate against a same-machine baseline for the same milestone
+.\build\compare-startup.ps1 `
+  -Baseline .\artifacts\performance\baseline.json `
+  -Candidate .\artifacts\performance\candidate.json
+```
+
+<Aside type="note" title="Historical regression gate">
+  `compare-startup.ps1` flags a regression only when **either** `p50` regresses by more than **both 10% and 25 ms**, **or** `p95` regresses by more than **both 15% and 40 ms**. Warmup iterations are always excluded, and raw sample JSON files are retained locally in the ignored `artifacts/performance` directory.
+</Aside>
+
+Re-run both safe scopes (`Tray` and `Shell`) after any .NET SDK, Windows App SDK, startup pipeline, XAML, or publish-layout change.
+
+## Balanced ReadyToRun Assembly Split
+
+`build/publish.ps1` publishes `App`, `FanGuard`, and `ElevatedHelper` separately for `win-x64` (`--self-contained false`) and composes a validated **balanced ReadyToRun** layout (enforcing an **80 MiB** R2R budget vs. a **65 MiB** IL comparison budget). It verifies managed-native PE headers on every assembly in both lists below:
+
+<CardGrid>
+<Card title="Precompiled ReadyToRun (startup-critical)" icon="rocket">
+
+- `PredatorLite.dll`
+- `PredatorLite.Core.dll`
+- `PredatorLite.Platform.Windows.dll`
+- `PredatorLite.FanGuard.dll`
+- `PredatorLite.ElevatedHelper.dll`
+- `CommunityToolkit.Mvvm.dll`
+- `H.NotifyIcon.dll` & `H.NotifyIcon.WinUI.dll`
+- `Microsoft.WinUI.dll`
+
+</Card>
+<Card title="Kept IL (deferred & unused projections)" icon="document">
+
+- `LibreHardwareMonitorLib.dll`, `HidSharp.dll`, `BlackSharp.Core.dll`, `DiskInfoToolkit.dll`, `RAMSPDToolkit-NDD.dll`, `Mono.Posix.NETStandard.dll`, `System.IO.Ports.dll`, `System.Numerics.Tensors.dll`
+- `Microsoft.Windows.AI.*.Projection.dll` (all 7 AI projections) & `Microsoft.ML.OnnxRuntime.dll`
+- `Microsoft.Graphics.Imaging.Projection.dll` & `Microsoft.Windows.Widgets.Projection.dll`
+- `Microsoft.WindowsAppRuntime.Bootstrap.Net.dll`
+
+</Card>
+</CardGrid>
+
+The publish validator also strips framework-provided Windows ML native assets (`DirectML.dll`, `onnxruntime.dll`, `Microsoft.Windows.AI.MachineLearning.dll`) and rejects TraceEvent leftovers, `.pdb`/`.xaml` development artifacts, non-AMD64 native PEs, and 32-bit-required managed binaries.
+
+### Empirical ReadyToRun & Size Evidence
+
+#### 1. Initial ReadyToRun Promotion (July 24, 2026)
+
+Measured on .NET 10.0.10, Windows build 26200, Intel Core i5-13500HX (`PHN16-71`), 2 excluded warmups + 15 hidden `Tray` samples:
+
+| Layout | Directory size | `tray-ready` p50 | `tray-ready` p95 |
+| --- | ---: | ---: | ---: |
+| Framework-dependent IL | 108,767,771 bytes | 472.11 ms | 519.73 ms |
+| Framework-dependent ReadyToRun | 135,945,987 bytes | 383.77 ms | 476.68 ms |
+
+ReadyToRun improved `p50` by **88.34 ms (-18.71%)** and `p95` by **43.05 ms (-8.28%)** at a 27.18 MB size cost, justifying retaining R2R for startup-critical assemblies.
+
+#### 2. Balanced R2R & Payload Optimization (July 25, 2026)
+
+Removing unused ETW/FPS graphs, excluding framework-provided Windows ML native binaries before dependency-file generation, resizing the PNG tray asset, and applying balanced R2R cut payload size roughly in half while accelerating visible `Shell` startup:
+
+| Artifact | Before | Final | Reduction |
+| --- | ---: | ---: | ---: |
+| R2R publish directory | 136,001,208 bytes | 68,924,181 bytes | **-49.32%** |
+| IL publish directory | 108,767,771 bytes | 51,938,493 bytes | **-52.25%** |
+| Inno Setup installer (`lzma2/max`) | 36,094,770 bytes | 15,127,372 bytes | **-58.09%** |
+
+Back-to-back paired startup comparison on the same reference machine (2 excluded warmups + 15 samples):
+
+| Scope / milestone | Metric | Paired baseline | Final | Change |
+| --- | --- | ---: | ---: | ---: |
+| `Tray` / `tray-ready` | p50 | 383.89 ms | 384.63 ms | +0.74 ms (+0.19%) |
+| `Tray` / `tray-ready` | p95 | 426.72 ms | 449.38 ms | +22.67 ms (+5.31%) |
+| `Shell` / `shell-ready` | p50 | 542.19 ms | 498.85 ms | **-43.34 ms (-7.99%)** |
+| `Shell` / `shell-ready` | p95 | 640.04 ms | 567.90 ms | **-72.14 ms (-11.27%)** |
+
+`Shell` `p50` cleared the optimization goal of both 5% and 15 ms, and both scopes passed the historical `p50`/`p95` regression gates.
+
+## Native AOT Audit Status
+
+<Aside type="caution" title="Native AOT is not a production mode">
+  Native AOT is self-contained for .NET, requires IL trimming, and must never be conflated with framework-dependent ReadyToRun. Do not suppress trim or AOT warnings to force a green publish.
+</Aside>
+
+Run the isolated audit without touching production outputs:
+
+```powershell
+.\build\aot-audit.ps1
+```
+
+The audit writes `artifacts/aot-audit/report.json` and `publish.log`, and passes only with **zero** trim, AOT, CsWinRT, or XAML diagnostics plus complete PRI/XBF resources. Promotion would additionally require passing the full UI, activation, hardware-write, FanGuard, ElevatedHelper, diagnostics, startup, and installer regression matrix.
+
+**Current documented blockers:**
+
+1. Unsuppressed trim/AOT diagnostics from `LibreHardwareMonitorLib`, `System.Management`, and transitive `HidSharp`, including ILC methods that would always throw at runtime.
+2. An open Windows App SDK unpackaged Native AOT PRI/XBF publishing defect.
+
+<CardGrid>
+  <LinkCard
+    title="Architecture Overview"
+    description="Critical vs deferred startup stages and balanced ReadyToRun design."
+    href="/PredatorLite/development/architecture/"
+  />
+  <LinkCard
+    title="Building, Testing & Releases"
+    description="Publish scripts, CI workflows, and release verification commands."
+    href="/PredatorLite/development/building-and-testing/"
+  />
+</CardGrid>

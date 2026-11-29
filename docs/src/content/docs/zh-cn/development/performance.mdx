@@ -1,0 +1,176 @@
+---
+title: 性能与启动基准
+description: PredatorLite 固定参考机基准策略、微基准测试、EventSource 启动遥测与回归门禁、平衡型 ReadyToRun 程序集划分及 Native AOT 审计现状。
+---
+
+import { Aside, CardGrid, LinkCard, TabItem, Tabs } from '@astrojs/starlight/components';
+
+PredatorLite 将启动耗时、包体体积与热路径开销纳入可复现的实测治理，同时明确安全边界优先于一切微观跑分优化。
+
+## 固定参考机策略与安全红线
+
+- **唯一性能门禁环境：** 所有启动与部署性能门禁均固定在一台 **`Acer Predator PHN16-71` / BIOS `V1.20`** 参考硬件上执行，对比时保持相同的供电状态与 Windows 电源计划，关闭无关前台负载，并将原始样本留存在被 Git 忽略的 `artifacts/performance` 目录中。
+- **CI 烟雾与真实基准的区分：** 托管 GitHub Actions CI 仅运行 BenchmarkDotNet **`Dry`** 烟雾作业，用于确认基准项目可编译、可执行；**托管 CI 虚拟机的耗时绝不作为发布性能门禁**。
+
+<Aside type="caution" title="安全不变量高于性能指标">
+  严禁为提升基准分数而改变硬件写入顺序、削弱 FanGuard 保护覆盖、提高进程优先级、修改 GC 模式或依赖未文档化的 JIT 开关。正常启动链路在执行唯一允许的运行模式恢复前，仍必须完整通过设备身份、Profile、BIOS、供电状态、后端可用性、能力探测与读前校验。
+</Aside>
+
+## 微基准测试（`PredatorLite.Benchmarks`）
+
+独立的控制台项目 `benchmarks/PredatorLite.Benchmarks` 聚焦四条核心热路径：
+
+- 明文与加密 Acer 数据包编码及明文解码
+- 明文与加密 `ASMSvc` 系统监控响应的直接 UTF-8 解析
+- 已校验有序风扇曲线的零分配运行期求值
+- 主遥测与回退遥测快照合并
+
+<Tabs>
+<TabItem label="CI 烟雾验证（Dry）">
+
+```powershell
+dotnet run --project benchmarks\PredatorLite.Benchmarks\PredatorLite.Benchmarks.csproj -c Release --no-build -- --job Dry --filter "*"
+```
+
+</TabItem>
+<TabItem label="本地短时实测（Short）">
+
+```powershell
+dotnet run --project benchmarks\PredatorLite.Benchmarks\PredatorLite.Benchmarks.csproj -c Release -- --job Short --filter "*"
+```
+
+</TabItem>
+</Tabs>
+
+生成的 `BenchmarkDotNet.Artifacts/` 目录属于临时输出，严禁提交到仓库。
+
+## 启动遥测里程碑与测量模式
+
+应用程序通过 EventSource 提供程序 **`PredatorLite-Startup`**（Event ID `1`）与 `build/measure-startup.ps1` 的私有命名管道输出基于同一高精度计时器（QPC）的启动里程碑：
+
+| 里程碑名称 | 触发时机 |
+| --- | --- |
+| `process-start` | 进程入口启动 |
+| `primary-instance` | 完成单实例确认，进入主实例路径 |
+| `xaml-start` | WinUI XAML 应用启动 |
+| `localization-ready` | 编译期本地化资源字典就绪 |
+| `window-created` | 主窗口实例创建完成 |
+| `tray-ready` | 系统托盘集成就绪（隐藏启动早于任何壳层；可见启动位于 `shell-ready` 之后） |
+| `shell-ready` | 首个可见主界面渲染帧入口（随后才排队 Mica/Acrylic、托盘、专用键监听与主页下部模板） |
+| `critical-ready` / `critical-failed` | 关键启动阶段（设置 + 基础硬件探测 + 可选模式恢复）完成或失败 |
+| `deferred-ready` / `deferred-failed` | 延迟初始化阶段（完整能力探测 + 首份遥测 + 服务清单）完成或失败 |
+| `redirect-activated` | 二次启动重定向激活抵达既有主窗口 |
+
+<Aside type="note" title="关于 shell-ready 边界的说明">
+  `shell-ready` 标识首个可见渲染帧开始进入渲染管线的稳定边界，不等同于合成器已完成像素呈递。每当升级 .NET SDK、Windows App SDK、修改启动流程、XAML 或发布布局后，应重新运行 `Tray` 与 `Shell` 两项安全测量。
+</Aside>
+
+### 四种启动测量范围
+
+| 测量范围 (`-Scope`) | 是否写入硬件 | 运行条件与适用场景 |
+| --- | --- | --- |
+| `Tray` | 否（传入 `--startup-tray-only`） | 创建隐藏窗口与托盘后在硬件初始化前停止；使用隔离测量实例键，可与开发实例并行运行 |
+| `Shell` | 否（传入 `--startup-tray-only`） | 打开主页壳层并测至首个渲染帧入口（`shell-ready`）；同样支持隔离实例并行测量 |
+| `Critical` | **可能恢复运行模式** | 执行完整关键启动路径；必须同时传入 `-AllowHardwareInitialization` 且先关闭既有实例，**仅限固定 `PHN16-71` / BIOS `V1.20` 基准机** |
+| `Deferred` | **可能恢复运行模式** | 执行完整关键 + 延迟初始化路径；同上，必须传入 `-AllowHardwareInitialization`、关闭既有实例且仅限固定参考机 |
+
+### 测量与回归判定命令
+
+```powershell
+# 示例：采集 2 次预热（自动排除）+ 15 次有效 Tray 样本
+.\build\measure-startup.ps1 `
+  -Executable .\publish\win-x64\PredatorLite.exe `
+  -Scope Tray `
+  -WarmupIterations 2 `
+  -Iterations 15 `
+  -OutputPath .\artifacts\performance\startup-r2r-tray.json
+
+# 对比同一机器、同一里程碑的基线与候选样本
+.\build\compare-startup.ps1 `
+  -Baseline .\artifacts\performance\baseline.json `
+  -Candidate .\artifacts\performance\candidate.json
+```
+
+历史回归门禁仅在满足以下任一条件时判定失败（已排除预热迭代）：
+
+- **`p50`** 劣化幅度**同时超过 `10%` 且超过 `25 ms`**；或
+- **`p95`** 劣化幅度**同时超过 `15%` 且超过 `40 ms`**。
+
+## 平衡型 ReadyToRun 程序集划分与实测证据
+
+`build/publish.ps1` 默认产出经过实测验证的**平衡型框架依赖 ReadyToRun（R2R）** 布局：仅对启动关键路径上的 9 个程序集预编译原生镜像，而将延迟加载的硬件监控依赖与未使用的投影程序集保留为 IL，并强制执行 **80 MiB（R2R）** 与 **65 MiB（IL）** 体积预算。
+
+<Tabs>
+<TabItem label="启用 R2R（9 个启动关键程序集）">
+
+- **5 个自有程序集：** `PredatorLite.dll`、`PredatorLite.Core.dll`、`PredatorLite.Platform.Windows.dll`、`PredatorLite.FanGuard.dll`、`PredatorLite.ElevatedHelper.dll`
+- **4 个 WinUI / MVVM / 托盘启动核心依赖：** `Microsoft.WinUI.dll`、`CommunityToolkit.Mvvm.dll`、`H.NotifyIcon.dll`、`H.NotifyIcon.WinUI.dll`
+
+</TabItem>
+<TabItem label="保持 IL（19 个延迟与未用投影程序集）">
+
+- **延迟遥测与外设库：** `LibreHardwareMonitorLib.dll`、`HidSharp.dll`、`BlackSharp.Core.dll`、`DiskInfoToolkit.dll`、`RAMSPDToolkit-NDD.dll`、`Mono.Posix.NETStandard.dll`、`System.IO.Ports.dll`
+- **未使用的 Windows AI / ML / Widgets / 图形投影与引导库：** `Microsoft.Graphics.Imaging.Projection.dll`、`Microsoft.ML.OnnxRuntime.dll`、`Microsoft.Windows.AI.ContentSafety.Projection.dll`、`Microsoft.Windows.AI.Foundation.Projection.dll`、`Microsoft.Windows.AI.Imaging.Projection.dll`、`Microsoft.Windows.AI.MachineLearning.Projection.dll`、`Microsoft.Windows.AI.Projection.dll`、`Microsoft.Windows.AI.Text.Projection.dll`、`Microsoft.Windows.AI.Video.Projection.dll`、`Microsoft.Windows.Widgets.Projection.dll`、`Microsoft.WindowsAppRuntime.Bootstrap.Net.dll`、`System.Numerics.Tensors.dll`
+
+</TabItem>
+</Tabs>
+
+### 实测数据记录
+
+以下记录全部采集自参考基准环境（Intel Core i5-13500HX、Windows build 26200、.NET 10.0.10，每组 2 次排除预热 + 15 次有效样本）：
+
+**1. 初始 ReadyToRun 晋升对比（2026-07-24，隐藏 Tray 启动）：**
+
+| 布局 | 目录体积 | `p50` | `p95` | 结论 |
+| --- | ---: | ---: | ---: | --- |
+| 框架依赖全量 IL | `108,767,771` 字节 | `472.11 ms` | `519.73 ms` | 基线 |
+| 框架依赖 ReadyToRun | `135,945,987` 字节 | `383.77 ms` | `476.68 ms` | `p50` 缩短 `88.34 ms`（`-18.71%`），`p95` 缩短 `43.05 ms`（`-8.28%`） |
+
+**2. 体积瘦身与平衡型 R2R 优化（2026-07-25）：**
+
+移除 FPS/ETW 依赖图、在生成依赖清单前排除框架自带的 Windows ML 本地原生库、按渲染尺寸压缩托盘 PNG 并落地平衡型 R2R（安装程序保持 `lzma2/max` 固实压缩）后，产物大幅瘦身：
+
+| 产物 | 优化前 | 优化后 | 缩减比例 |
+| --- | ---: | ---: | ---: |
+| ReadyToRun 发布目录 | `136,001,208` 字节 | `68,924,181` 字节 | **`-49.32%`** |
+| IL 对照发布目录 | `108,767,771` 字节 | `51,938,493` 字节 | **`-52.25%`** |
+| Inno Setup 安装程序 | `36,094,770` 字节 | `15,127,372` 字节 | **`-58.09%`** |
+
+同机背靠背配对启动复测（控制后台负载漂移）：
+
+| 测量范围 / 里程碑 | 指标 | 优化前配对基线 | 优化后 | 变化 |
+| --- | --- | ---: | ---: | --- |
+| `Tray` / `tray-ready` | `p50` | `383.89 ms` | `384.63 ms` | `+0.74 ms`（`+0.19%`） |
+| `Tray` / `tray-ready` | `p95` | `426.72 ms` | `449.38 ms` | `+22.67 ms`（`+5.31%`） |
+| `Shell` / `shell-ready` | `p50` | `542.19 ms` | `498.85 ms` | **`-43.34 ms`（`-7.99%`）** |
+| `Shell` / `shell-ready` | `p95` | `640.04 ms` | `567.90 ms` | **`-72.14 ms`（`-11.27%`）** |
+
+`Shell` `p50` 同时超过 5% 与 15 ms 优化目标，且 `Tray` 与 `Shell` 均稳定通过历史 `p50`/`p95` 回归门禁。
+
+## Native AOT 审计现状
+
+Native AOT 面向自包含 .NET 与裁剪，**不能**视作框架依赖 ReadyToRun 的简单开关。可使用独立审计脚本在隔离目录复现检查（不会改动生产产物）：
+
+```powershell
+.\build\aot-audit.ps1
+```
+
+脚本会在 `artifacts/aot-audit/` 输出 `report.json` 与 `publish.log`，仅在零裁剪/AOT/CsWinRT/XAML 诊断且 PRI/XBF 资源完整时才判定通过。当前审计明确受以下问题阻塞：
+
+1. `LibreHardwareMonitorLib`、`System.Management` 及其传递依赖 `HidSharp` 产生裁剪/AOT 诊断，其中包含运行时必然抛出异常的 ILC 方法。
+2. Windows App SDK 仍存在面向非打包（unpackaged）Native AOT 的 PRI/XBF 发布缺陷。
+
+项目政策明确**不抑制**这些诊断；即便未来编译通过，也必须完成完整的 UI、单实例激活、硬件写入、FanGuard、Helper、诊断导出、启动性能与安装程序回归矩阵后才允许讨论晋升。原始性能记录见 [`docs/performance.md`](https://github.com/XYZ1024-alt/PredatorLite/blob/main/docs/performance.md)。
+
+<CardGrid>
+  <LinkCard
+    title="架构概览"
+    description="了解两阶段启动、惰性页面构造与手动组合根如何支撑低延迟启动。"
+    href="/PredatorLite/zh-cn/development/architecture/"
+  />
+  <LinkCard
+    title="构建、测试与发布"
+    description="查看 publish.ps1 验证门禁与 Release 打包命令。"
+    href="/PredatorLite/zh-cn/development/building-and-testing/"
+  />
+</CardGrid>

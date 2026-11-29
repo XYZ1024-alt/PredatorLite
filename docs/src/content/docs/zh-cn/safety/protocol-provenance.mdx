@@ -1,0 +1,212 @@
+---
+title: 协议来源与平台接口
+description: PredatorLite 的独立净室互操作声明、开源协议溯源、本地 Acer 服务与 WMI/WebSocket/RGB 接口技术规范。
+---
+
+import { Aside, CardGrid, LinkCard, TabItem, Tabs } from '@astrojs/starlight/components';
+
+PredatorLite 是独立实现的非官方 PredatorSense 替代工具。项目仅在净室互操作范围内记录与已安装 Acer 本地组件通信所需的**可观测接口事实**，不分发任何厂商源码、反编译代码、二进制程序、驱动、固件、ROM 或品牌素材。
+
+<Aside type="note" title="来源边界与商标声明">
+  本地忽略的研究目录 `PreySense/` 不属于本项目或其 Git 历史，严禁作为任何贡献代码或素材的来源。Acer、Predator 与 PredatorSense 为其各自所有者的商标，本文仅用于说明接口兼容性，本项目不隶属于或代表 Acer 授权。
+</Aside>
+
+## 保留的协议事实与代码边界
+
+项目保留的协议信息严格限于以下可观测契约：
+
+- 本机回环端点、服务归属与二进制包帧结构
+- 请求/响应 JSON 字段名、能力位掩码与数值 Packet ID
+- 已安装驱动暴露的 `root\WMI` 类与方法名
+- 经状态回读或公开互操作文档确认的参数值映射
+- 物理按键扫描码与本地通知负载格式
+- Windows 电源叠加层（Power Overlay）标识符
+
+所有协议常量与客户端集中维护在 `src/PredatorLite.Platform.Windows/Acer/` 目录中，严禁将原始 Packet ID、WMI 方法名、传感器 ID 或电源叠加层 GUID 散落到 `PredatorLite.Core` 或 UI 代码内：
+
+| 源码文件 | 职责 |
+| --- | --- |
+| `AcerProtocol.cs` | Packet ID、功能名、WMI 方法名与协议常量定义 |
+| `AcerServiceClient.cs` | `AASSvc`（`127.0.0.1:46933`）持久 TCP 会话、帧编解码与事件排空 |
+| `AcerAgentAuth.cs` | PredatorSense 5.1+ 按连接 `PacketId = 0` HS256 JWT 质询认证 |
+| `AcerAesConfig.cs` | 注册表 `SupportAES` / `AESkey` 读取与明文回退策略 |
+| `AcerSystemMonitorClient.cs` | `ASMSvc`（`127.0.0.1:46753`）普通用户主遥测读取 |
+| `AcerCareCenterClient.cs` | `AcerCCAgentSvis`（`wss://localhost:4343/`）80% 充电上限回退客户端 |
+| `AcerWmiClient.cs` | `root\WMI` 类探测与文档化回退调用 |
+| `LightingPayloadFactory.cs` | 键盘动态灯效、四区静态与可选 `device: 4` 机身标志灯负载构建 |
+
+## 本地端点与组件全景
+
+PredatorLite 仅与本机 `127.0.0.1` / `localhost` 上已安装的 Acer 官方组件及 Windows 系统接口交互：
+
+| 组件 | 端点 / 通道 | PredatorLite 中的用途 |
+| --- | --- | --- |
+| `AASSvc` | TCP `127.0.0.1:46933` | Acer Agent Service（`AcerCentralService.exe` / `AcerAgentService.exe`）；负责运行模式、风扇控制、GPU 路由、灯光与设备开关及动态能力探测 |
+| `AcerLightingService` | 由 `AASSvc` 内部路由 | 键盘与机身标志灯光路由服务；灯光控制必需 |
+| `ASMSvc` | TCP `127.0.0.1:46753` | Acer System Monitor；普通用户 CPU/GPU 温度、频率、负载、内存与风扇转速主遥测源 |
+| `AcerCCAgentSvis` | WebSocket `wss://localhost:4343/` | Acer Care Center；当 `root\WMI` `BatteryControl` 不可用或被拒时提供普通用户 80% 充电上限回退（`BatteryHealthy`） |
+| `AcerQAAgentSvis` | WebSocket `wss://localhost:5141/` | Acer Quick Access；可选的物理性能 **Mode 键** 通知通道 |
+| `AcerApplicationBaseDriver_Device` | `root\WMI` | Acer ACPI/WMI 桥接驱动，供已安装服务与 WMI 回退使用 |
+| `AcerServiceSvc` | TCP `127.0.0.1:15152` | 厂商云遥测/清单/更新端点（**非硬件控制通道**）；仅在服务清单中跟踪兼容性，永不停用 |
+
+关于服务依赖与冲突管理细节，可参阅[Acer 服务依赖与冲突管理](../../features/acer-services/)。
+
+## 核心平台接口规范
+
+<Tabs>
+<TabItem label="AASSvc (46933)">
+
+### 帧结构与持久会话
+
+发往 `127.0.0.1:46933` 的命令数据包采用固定头部加 JSON 负载：
+
+```text
+0..3   ASCII "ACER"
+4..7   uint32 小端序 Packet ID
+8..n   JSON 负载（可选 AES-ECB PKCS7 加密）
+```
+
+`AcerServiceClient` 通过命令闸门串行化持久 TCP 连接。由于 `AASSvc` 可能在活跃流上主动推送无 `"request"`/`"result"` 的事件 JSON（`{"Function":"...","Parameter":{...}}`），读取端按大括号深度切分顶层 JSON 对象，自动排空事件帧并按不区分大小写的 `"request"` 匹配响应（Packet `40` 在存在 `"result"` 时允许 `"request": null`）；超时或 I/O 异常时重置套接字。
+
+### AES 优先级与运行期认证
+
+传输层 AES 统一覆盖全部端口 `46933` 的 Packet ID（`0`、`10`、`20`、`30`、`40`、`100`）：
+
+1. 先读取 `HKLM\SOFTWARE\OEM\AcerAgentService`（优先 64 位注册表视图，其次 32 位 `WOW6432Node`）：
+   - `SupportAES = 0`：以明文启动。
+   - `SupportAES != 0`：使用同路径 `AESkey`（16/24/32 ASCII 字节），缺失时回退至旧路径 `HKCU\Software\Acer\XSense\AESkey`。
+2. 若 `HKLM\...\SupportAES` 不存在，则检查旧路径 `HKCU\Software\Acer\XSense\AESkey`（保持 `PHN16-71` 行为）；均缺失时以明文启动。
+3. 运行期回退：若加密请求因服务端使用明文而被拒或解密/JSON 解析失败，则重置连接并以明文重试一次，成功后在本次会话锁存明文模式。
+
+针对 PredatorSense 5.1+ 引入按连接认证的 `AASSvc` 构建：
+
+1. 客户端默认免认证发起请求，避免对无需认证的旧版服务（如 `PHN16-71` V1.20）引入额外握手。
+2. 收到 `result = "5"` 时，在同一持久连接上通过 `PacketId = 0` 执行质询握手：发送 `{"Function":"Request_Challenge"}` 获取 `Nonce` 与正整数有效期 `Expire`；结合未修改的 `HKLM\HARDWARE\DESCRIPTION\System\BIOS\SystemProductName`（回退 `Win32_ComputerSystem.Model`）与本地时间 `((Hour + 21) * Day)` 派生 18 字符 HS256 密钥签发 `{iat, exp, nonce}` JWT；发送 `{"Function":"Challenge","Nonce":"...","Token":"..."}` 并验证 `result = "0"`。
+3. 签发完成后立即在内存中清零派生密钥与令牌，重放被拒请求，并在 `Expire` 到期前或重连后自动续期。
+
+### Packet ID、模式与 GPU 位掩码
+
+| Packet ID | 用途 |
+| ---: | --- |
+| `0` | 初始化：`Request_Challenge` / `Challenge` 认证与 `SUPPORT_*` 动态能力查询 |
+| `10` | `GET_MONITOR_DATA` 遥测 |
+| `20` | `GET_UPDATED_DATA` 当前状态查询 |
+| `30` | `GET_CONNECTED_DEVICE` 灯光设备枚举 |
+| `40` | `GET_LIGHTING_EFFECT_CAPABILITY` 灯光效果能力查询 |
+| `100` | `SET_DEVICE_DATA` 有界硬件写入 |
+
+动态能力探测覆盖 `SUPPORT_OPERATING_MODE_CAPABILITY`、`SUPPORT_FAN_CONTROL`、`SUPPORT_GPU_MODE_CAPABILITY`、`SUPPORT_LCD_OVERDRIVE`、`SUPPORT_KEYBOARD_INFO`、`SUPPORT_AUDIO_MODE`、`GET_CONNECTED_DEVICE` 与 `GET_LIGHTING_EFFECT_CAPABILITY`（`VERSION` 仅作可选信息，绝不作为可用性门控）。写入功能包括 `LIGHTING`、`OPERATING_MODE`、`FAN_CONTROL`、`WIN_KEY`、`STICKY_KEY`、`BOOT_SOUND`、`LCD_OVERDRIVE`、`GPU_MODE`、`PANEL_DFR_MODE`、`SOUND_MODE` 与 `BACKLIGHT_30S`（用于 `APGeAction` WMI 被拒时的键盘背光超时回退）。
+
+- **运行模式线值：** Silent `0x00`、Balanced `0x01`、Performance `0x04`、Turbo `0x05`、Eco `0x06`。成功后同步切换对应的 Windows 电源叠加层。
+- **GPU 路由线值与 `SUPPORT_GPU_MODE_CAPABILITY` 位掩码：**
+  - `0`（Bit 0 = `1`）：混合显卡（Optimus，用于不支持 Bit 2 的机型）
+  - `1`（Bit 1 = `2`）：独显直连（Discrete，需重启）
+  - `2`（Bit 2 = `4`）：混合显卡（Advanced Optimus，Bit 2 置位或位掩码不可用时优先使用，保留 `PHN16-71` 行为）
+  - 回读接受 `0` 或 `2` 为 Hybrid、`1` 为 Discrete，并按实际发送的线值整数执行精确回读校验。
+
+</TabItem>
+<TabItem label="RGB 灯光 (46933)">
+
+### 灯光调用链与动态拓扑探测
+
+键盘与可选机身标志灯光通过 `AASSvc`（`127.0.0.1:46933`）发送，由 `AcerLightingService` 路由：
+
+```text
+LightingPage / HomePage
+  -> MainViewModel.ApplyLightingAsync
+  -> IPredatorPlatform.SetLightingAsync
+  -> LightingPayloadFactory
+  -> AcerServiceClient.SetAsync
+  -> AASSvc Packet 100 (Function = "LIGHTING")
+```
+
+能力探测阶段会动态检查本机灯光拓扑，而不是假定每台机器都与 `PHN16-71` 一致：
+
+- **键盘布局：** 结合 `PacketId = 0` `SUPPORT_KEYBOARD_INFO`（`keyboard_led_type`：`0` 单键 RGB、`1` 单区/单色、`3` 三区、`4` 四区 RGB；颜色控制 `0` 无 / `1` 固定色 / `2` RGB）与 `PacketId = 30` `GET_CONNECTED_DEVICE`（`device_type = 5` 表示键盘；`DIRECT.maximum_number_of_colors == 4` 确认四区 RGB，`> 4` 或 `keyboard_led_type == 0` 表示如 `PH16-73`/`PT14-52T` 这类单键 USB HID 键盘）。
+- **可选机身标志灯（`device: 4`）：** 通过 `PacketId = 20` `{"Function":"LIGHTING","Parameter":{"device":4}}` 及非键盘设备列表探测 `LogoLightingAvailable`。无标志灯硬件的机型会禁用标志灯开关并仅写入键盘负载，不会因缺失 `device: 4` 导致整次灯光设置失败；在支持 `device: 4` 的设备（如 `PHN16-71`）上则同时发送并验证键盘与标志灯写入。
+
+### 支持的 8 种灯效与负载规则
+
+| 界面灯效 | Acer 线值 | `subindex."1"` | `subindex."2"` |
+| --- | --- | --- | --- |
+| 静态（Static） | `STATIC` | `STATIC` | `STATIC` |
+| 呼吸（Breathing） | `BREATHING` | `BREATHING` | `BREATHING` |
+| 霓虹（Neon） | `NEON` | `NEON` | `NEON` |
+| 波浪（Wave） | `WAVE` | `WAVE` | `NEON` |
+| 涟漪（Ripple） | `SHIFTING` | `SHIFTING` | `STATIC` |
+| 缩放（Zoom） | `ZOOM` | `ZOOM` | `STATIC` |
+| 流星（Snake） | `METEOR` | `METEOR` | `STATIC` |
+| 闪烁（Disco） | `TWINKLING` | `TWINKLING` | `BREATHING` |
+
+- **动态灯效：** `device: 0`、`duration: 3`、`colortype: 1`、亮度 `1–5`、速度 `1–5`、规范 `#RRGGBB` 单主色、方向 `1–4`。
+- **四区静态：** `device: 1`，附带恰好 4 个规范分区颜色的 `LEDs` 数组。
+- **机身标志灯：** `device: 4`，关闭时发送亮度 `0`。灯光偏好保存在 `%LocalAppData%\PredatorLite\settings.json`，**绝不在启动时自动重放硬件写入**。
+
+</TabItem>
+<TabItem label="WMI、Care Center 与按键">
+
+### Acer WMI（`root\WMI`）
+
+| WMI 类 | PredatorLite 用途 |
+| --- | --- |
+| `AcerGamingFunction` | 运行模式、风扇行为/转速、传感器读取与 LCD 响应加速回退 |
+| `APGeAction` | 键盘背光 30 秒超时查询/写入 |
+| `BatteryControl` | 80% 电池充电上限查询/写入 |
+
+在现代 Windows 11 Acer DCH 驱动环境下，`root\WMI` 动态数据块 ACL 在 `asInvoker` 下可能返回 `AccessDenied`（`0x80041003`）。PredatorLite **绝不为 WMI 轮询或设置请求管理员权限**，而是记录各类探测结果并自动回退至普通用户服务通道（`AASSvc` `46933` 与 `AcerCCAgentSvis` `4343`）。
+
+### Acer Care Center 电池上限回退（`wss://localhost:4343/`）
+
+当 `BatteryControl` WMI 不可用或被拒绝时，`AcerCareCenterClient` 通过普通用户本机 WebSocket 与 `AcerCCAgentSvis` 通信：
+
+- 采用与 Quick Access 相同的自签名本机 TLS 校验与固定 AES-128-ECB 握手协议族，握手问题字符串为 `AcerCareCenterFunctionalityTests_HandshakingQuestion`。
+- 状态查询发送 `{"PacketType":2,"Version":1,"Session":"<guid>","Command":"BatteryHealthy","Action":"Get"}`，解析 `PacketType = 3` 的 `Result.Value`：`0` = 优化 80%（开启）、`1` = 100% 充满（关闭）、`2` = 自适应（关闭）。
+- 状态写入发送 `Action = "Set"` 与反转后的 `Param1`（`0` = 开启 80% 上限，`1` = 关闭上限），随后执行 `Get` 回读验证；自动跳过 `Session` 不匹配的主动推送帧，遇到 `PacketType = 9` 错误帧时干净报错。
+
+### Quick Access 与专用物理按键
+
+- **物理性能 Mode 键（`wss://localhost:5141/`）：** `QuickAccessModeKeySource` 连接 `AcerQAAgentSvis`，使用本机协议固定握手常量订阅 `FunctionQuery` / `KeyEvent` 通知。该服务不可用时，界面选择与全局热键 `Ctrl+Alt+F12` 仍可正常工作。
+- **PredatorSense 专用键：** 属于键盘底层输入而非 Quick Access 通知；在 `PHN16-71` 上对应扫描码 `0x75`。PredatorLite 仅在运行期间拦截物理按键并在松开时切换主窗口显示，显式忽略注入事件与 Unicode 包事件，不安装系统启动器也不支持退出后冷启动。
+
+<Aside type="tip" title="固定互操作常量与本机密钥的区分">
+  `QuickAccessModeKeySource` 与 `AcerCareCenterClient` 中的握手字符串与固定 AES-128-ECB 密钥是本机 WebSocket 协议要求的共享互操作常量，**不是用户账号凭据，也不是特定机器的私有密钥**。而 `HKLM`/`HKCU` 中的本机 `AESkey` 与运行期派生的 JWT 密钥/令牌属于机器级运行时数据，绝不入库、不记日志、不导出诊断包。
+</Aside>
+
+</TabItem>
+</Tabs>
+
+## 公开开源互操作溯源
+
+通用 Profile（`acer-generic-unverified`）所支持的 PredatorSense 5.x 跨机型互操作特性，均严格依据公开开源仓库中可观测的接口契约交叉核验后净室实现，未复制任何 Acer 专有二进制、驱动、固件或反编译代码：
+
+| 开源参考 | 交叉核验的协议事实 |
+| --- | --- |
+| [`Hadisovic/PredatorControl`](https://github.com/Hadisovic/PredatorControl) | `AASSvc`（`127.0.0.1:46933`）持久 TCP 会话周期、`PacketId = 0` `Request_Challenge`/`Challenge` HS256 JWT 认证与合成黄金向量、`SUPPORT_*` 能力解析及 `GPU_MODE` `0`/`1`/`2` 位掩码映射 |
+| [`canerztk8/NitroLite`](https://github.com/canerztk8/NitroLite) | 持久帧解析与事件排空、`PacketId = 0`/`30`/`40` 动态能力查询、`HKLM\SOFTWARE\OEM\AcerAgentService`（`SupportAES`/`AESkey`）注册表布局、`BACKLIGHT_30S` 回退、`GET_CONNECTED_DEVICE` 灯光能力与 `AcerCCAgentSvis`（`wss://localhost:4343/`）`BatteryHealthy` 协议 |
+| [`derenma/acer_control`](https://github.com/derenma/acer_control) | 端口归属区分（`AASSvc` `46933` 与 `AcerServiceSvc` `15152`）及 `FAN_CONTROL` `custom_fan_data` 往返语义 |
+| [`qzh200/Viper`](https://github.com/qzh200/Viper) | `PacketId` 常量、结果码（`"0"`/`"3"`/`"4"`）、`GPU_MODE` `0`/`1`/`2`、按设备 `LIGHTING` 查询（`device: 4`）与 `GET_CONNECTED_DEVICE`（`device_type = 5`） |
+| [`Linuwu-Sense#158`](https://github.com/0x7375646F/Linuwu-Sense/pull/158) 与 [`Div-Acer-Manager-Max#235`](https://github.com/PXDiv/Div-Acer-Manager-Max/issues/235) | `Predator PH16-73`（BIOS `V1.53`）社区硬件观测：确认底层 ACPI/WMI 支持并存在单键 USB HID 灯光设备（`05AF:667A`、`0D62:A20A`、`0D62:A00A`）而非四区 EC WMI |
+
+上述通用路径已通过单元测试验证线契约，但在真机实测与完整证据落地前，不对未列入参考目录的机型（如 `PH16-73`、`PT14-52T`）宣称物理验证。
+
+## 仓库原始规范文档
+
+需要核对逐字段定义或提交新协议证据时，请查阅仓库中的原始规范文档：
+
+- [`docs/protocol-provenance.md`](https://github.com/XYZ1024-alt/PredatorLite/blob/main/docs/protocol-provenance.md) — 互操作与协议溯源规范
+- [`docs/acer_wmi_documentation.md`](https://github.com/XYZ1024-alt/PredatorLite/blob/main/docs/acer_wmi_documentation.md) — Acer 平台接口（`AASSvc`、WMI、Care Center、Quick Access、按键）
+- [`docs/acer_service_rgb.md`](https://github.com/XYZ1024-alt/PredatorLite/blob/main/docs/acer_service_rgb.md) — AcerService RGB 灯光协议规范
+- [`docs/service_dependencies.md`](https://github.com/XYZ1024-alt/PredatorLite/blob/main/docs/service_dependencies.md) — Acer 服务依赖与冲突列表规范
+
+<CardGrid>
+  <LinkCard
+    title="硬件安全边界"
+    description="了解后端探测授权、禁止路径与自定义风扇安全不变量。"
+    href="/PredatorLite/zh-cn/safety/hardware-safety/"
+  />
+  <LinkCard
+    title="参与贡献与硬件 Profile 提案"
+    description="查看如何按模板提交独立验证的新参考硬件 Profile 证据。"
+    href="/PredatorLite/zh-cn/development/contributing/"
+  />
+</CardGrid>

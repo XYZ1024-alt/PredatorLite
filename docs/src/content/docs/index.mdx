@@ -1,0 +1,124 @@
+---
+title: Documentation
+description: Lightweight ordinary-user hardware control utility for Acer Predator laptops on Windows 11 24H2.
+template: splash
+---
+
+import LandingHero from '../../components/LandingHero.astro';
+import SpecStrip from '../../components/SpecStrip.astro';
+import FeatureMatrix from '../../components/FeatureMatrix.astro';
+import DocsDirectory from '../../components/DocsDirectory.astro';
+import showcaseImg from '../../assets/readme-en.png';
+
+<LandingHero
+  title="PredatorLite"
+  lead="Ordinary-user WinUI 3 hardware control for Acer Predator laptops. Capability-probed writes, verified read-back, and FanGuard recovery."
+  primaryAction={{ label: 'Get Started', href: '/PredatorLite/getting-started/installation/' }}
+  secondaryAction={{ label: 'GitHub Releases', href: 'https://github.com/XYZ1024-alt/PredatorLite/releases', external: true }}
+  image={showcaseImg}
+  imageAlt="PredatorLite WinUI 3 main interface showing operating modes, fan telemetry, 80% battery limit, lighting, and graphics routing"
+/>
+
+<SpecStrip
+  items={[
+    { value: 'asInvoker', label: 'Privilege Level', detail: 'Ordinary-user main process' },
+    { value: '5 s', label: 'FanGuard Timeout', detail: 'Auto EC recovery on lost lease' },
+    { value: '95 °C', label: 'Thermal Ceiling', detail: 'Locked 100% curve endpoint' },
+    { value: '0', label: 'Telemetry & Ads', detail: 'Local-only storage and logs' },
+  ]}
+/>
+
+<FeatureMatrix
+  eyebrow="CORE CAPABILITIES"
+  heading="Hardware Control Without Blind Writes"
+  lead="Every control path validates live backend capabilities, serializes commands, and verifies state read-back where supported."
+  items={[
+    {
+      index: '01',
+      title: 'Live Capability Probing',
+      description: 'Authorizes each control through live AASSvc, Acer WMI, Acer Care Center, and Windows display probes rather than marketing-name matching. Unavailable controls stay read-only.',
+    },
+    {
+      index: '02',
+      title: 'Operating Modes & Automation',
+      description: 'Switches Silent, Balanced, Performance, Turbo, and battery Eco modes with Windows power-overlay sync. Startup and resume restore only the saved mode without replaying other writes.',
+    },
+    {
+      index: '03',
+      title: 'Fan Curves & FanGuard',
+      description: 'Supports Auto, Max, and validated CPU/GPU curves locked at 95 °C / 100%, treating missing sensors as 95 °C. Requires an active current-user FanGuard pipe lease with 5 s recovery.',
+    },
+    {
+      index: '04',
+      title: 'Lighting, Battery & GPU Routing',
+      description: 'Controls four-zone static and eight dynamic RGB effects, capability-gated logo lighting, 80% charge limiting with Care Center fallback, LCD overdrive rollback, and reboot-confirmed GPU MUX.',
+    },
+    {
+      index: '05',
+      title: 'HVCI-Safe Telemetry & OSD',
+      description: 'Reads CPU, GPU, fan, memory, and power metrics via ordinary-user ASMSvc and restricted GPU/memory monitoring with no PawnIO or MSR drivers. Includes an optional click-through OSD.',
+    },
+    {
+      index: '06',
+      title: 'Least Privilege & Local Privacy',
+      description: 'Runs without elevation, stores settings and redacted logs locally, and never exports AES or JWT secrets. GitHub builds isolate service conflict disable/restore to a fixed-allowlist helper.',
+    },
+  ]}
+/>
+
+<DocsDirectory
+  eyebrow="DOCUMENTATION"
+  heading="Reference Index"
+  groups={[
+    {
+      label: 'Guides',
+      items: [
+        {
+          title: 'Installation',
+          description: 'Windows 11 24H2 prerequisites, GitHub installer, portable ZIP, Store MSIX, and updates.',
+          href: '/PredatorLite/getting-started/installation/',
+        },
+        {
+          title: 'Compatibility',
+          description: 'Live backend probing, PHN16-71 BIOS V1.20 baseline, generic profile, and read-only mode.',
+          href: '/PredatorLite/getting-started/compatibility/',
+        },
+        {
+          title: 'Fan Control & FanGuard',
+          description: 'Curve validation, 95 °C / 100% safety endpoint, named-pipe lease, and 5 s EC recovery.',
+          href: '/PredatorLite/features/fan-control/',
+        },
+        {
+          title: 'Lighting, Display & Battery',
+          description: 'Four-zone RGB, logo device 4 gating, 80% charge limit fallback, GPU MUX, and telemetry.',
+          href: '/PredatorLite/features/lighting-and-device/',
+        },
+      ],
+    },
+    {
+      label: 'Safety & Architecture',
+      items: [
+        {
+          title: 'Hardware Safety',
+          description: 'Live write gates, serialized commands, read-back verification, and excluded write paths.',
+          href: '/PredatorLite/safety/hardware-safety/',
+        },
+        {
+          title: 'Protocol Provenance',
+          description: 'Clean-room interoperability, AASSvc 46933 framing, AES/JWT auth, WMI, and Care Center.',
+          href: '/PredatorLite/safety/protocol-provenance/',
+        },
+        {
+          title: 'Acer Services & Conflicts',
+          description: 'Required Acer services, non-bundling boundary, and ElevatedHelper backup allowlists.',
+          href: '/PredatorLite/features/acer-services/',
+        },
+        {
+          title: 'Architecture',
+          description: 'Solution projects, manual composition root, critical/deferred startup, and ReadyToRun.',
+          href: '/PredatorLite/development/architecture/',
+        },
+      ],
+    },
+  ]}
+/>

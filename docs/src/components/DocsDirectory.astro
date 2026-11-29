@@ -1,0 +1,72 @@
+---
+interface DirectoryItem {
+  title: string;
+  description: string;
+  href: string;
+  badge?: string;
+}
+
+interface DirectoryGroup {
+  label: string;
+  items: DirectoryItem[];
+}
+
+interface Props {
+  eyebrow?: string;
+  heading: string;
+  groups: DirectoryGroup[];
+}
+
+const { eyebrow, heading, groups } = Astro.props;
+---
+
+<section class="not-content pl-docs-directory">
+  <div class="pl-section-header">
+    {eyebrow && (
+      <p class="pl-eyebrow">
+        <span class="pl-eyebrow-dot" aria-hidden="true"></span>
+        <span>{eyebrow}</span>
+      </p>
+    )}
+    <h2 class="pl-section-heading">{heading}</h2>
+  </div>
+
+  <div class="pl-directory-groups">
+    {groups.map((group) => (
+      <div class="pl-directory-group">
+        <h3 class="pl-directory-group-label">{group.label}</h3>
+        <ul class="pl-directory-list">
+          {group.items.map((item) => (
+            <li class="pl-directory-item">
+              <a class="pl-directory-row" href={item.href}>
+                <span class="pl-directory-row-body">
+                  <span class="pl-directory-row-head">
+                    <span class="pl-directory-row-title">{item.title}</span>
+                    {item.badge && <span class="pl-inline-tag">{item.badge}</span>}
+                  </span>
+                  <span class="pl-directory-row-desc">{item.description}</span>
+                </span>
+                <svg
+                  class="pl-directory-arrow"
+                  width="16"
+                  height="16"
+                  viewBox="0 0 16 16"
+                  fill="none"
+                  aria-hidden="true"
+                >
+                  <path
+                    d="M3.5 8H12.5M9 4.5L12.5 8L9 11.5"
+                    stroke="currentColor"
+                    stroke-width="1.5"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  />
+                </svg>
+              </a>
+            </li>
+          ))}
+        </ul>
+      </div>
+    ))}
+  </div>
+</section>

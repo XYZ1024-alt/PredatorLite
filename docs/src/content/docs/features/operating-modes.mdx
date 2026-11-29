@@ -1,0 +1,70 @@
+---
+title: Operating Modes
+description: Silent, Balanced, Performance, Turbo, and Eco operating modes, AC/battery automation rules, Windows resume behavior, and idempotent startup restoration.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+Operating modes coordinate Acer EC thermal/power profiles with Windows' built-in power overlay. PredatorLite keeps operating-mode control predictable, serialized, verified via read-back, and strictly minimal during startup and system resume.
+
+## Supported Operating Modes
+
+| Mode | Acer Wire Value | How It Is Selected | Notes |
+| --- | --- | --- | --- |
+| **Silent** | `0x00` | Home tile, `Ctrl+Alt+F12`, or physical Mode key | Low-noise profile; custom fan curves are disabled while active. |
+| **Balanced** | `0x01` | Home tile, `Ctrl+Alt+F12`, or physical Mode key | Default saved fallback when no prior valid AC mode exists. |
+| **Performance** | `0x04` | Home tile, `Ctrl+Alt+F12`, or physical Mode key | Higher performance envelope for sustained workloads. |
+| **Turbo** | `0x05` | Home tile, `Ctrl+Alt+F12`, or physical Mode key | Maximum vendor-defined operating profile. |
+| **Eco** | `0x06` | Automatic via **Use Eco mode on battery** | Battery-saving mode; custom fan curves are disabled while active. |
+
+### Transport, Verification & Windows Power Overlay
+
+- **Primary transport:** `AASSvc` (`127.0.0.1:46933`, `OPERATING_MODE` packet `100`), with `AcerGamingFunction.SetGamingMiscSetting` (`root\WMI`) as the documented fallback when WMI is accessible.
+- **Read-back verification:** Every mode write is followed by a state read-back (`OPERATING_MODE` query or WMI read). If verification fails, PredatorLite preserves the previous visible state and reports an error.
+- **Power overlay synchronization:** Whenever a mode change succeeds—or when an already-active mode is confirmed at startup—PredatorLite applies the matching Windows efficiency, balanced, or performance power overlay.
+- **Mode cycling:** Pressing `Ctrl+Alt+F12` (when global shortcuts are enabled) or the laptop's physical performance Mode key (when `AcerQAAgentSvis` is running) cycles through `Silent → Balanced → Performance → Turbo`.
+
+## AC & Battery Power Automation
+
+Enable **Settings → Automation and shortcuts → Use Eco mode on battery** (`AutoEcoOnBattery`) to transition automatically between AC and battery power:
+
+- **Switching to battery:** If the currently observed operating mode is a remembered non-Eco mode (`Silent`, `Balanced`, `Performance`, or `Turbo`), PredatorLite saves it to `LastAcMode` and applies **Eco**.
+- **Returning to AC power:** PredatorLite restores `LastAcMode` using the same serialized, read-before-write path.
+- **Unknown power state guard:** If Windows cannot report a definite AC/battery state while `AutoEcoOnBattery` is enabled, PredatorLite **skips** automatic operating-mode writes rather than guessing.
+- **Saved mode normalization:** Only `Silent`, `Balanced`, `Performance`, and `Turbo` are remembered as `LastAcMode`; invalid or non-remembered values normalize safely to `Balanced` and never bypass the backend write gate.
+
+### Interaction with Custom Fan Curves
+
+Custom fan control is disallowed in **Silent** and **Eco** modes. If a custom fan curve is running when you (or battery automation) switch to **Silent** or **Eco**:
+
+1. PredatorLite first restores **Auto** fan mode and verifies that the hardware accepted `Auto`.
+2. `FanGuard` is stopped cleanly once `Auto` is confirmed.
+3. Only after `Auto` is verified does PredatorLite apply **Silent** or **Eco**. If verifying `Auto` fails, the operating-mode switch is blocked to preserve thermal safety.
+
+## Startup & Windows Resume Restoration Policy
+
+PredatorLite's automatic restoration policy is intentionally narrow:
+
+1. **Startup target resolution:** On primary-instance launch, once device identity, power state, and a usable operating-mode backend (`AASSvc` or WMI) have been probed, PredatorLite resolves a single target mode: `Eco` if on battery with **Use Eco mode on battery** enabled, otherwise `LastAcMode`.
+2. **Idempotent read-before-write:** If the freshly observed operating mode already matches the target, PredatorLite sends **no Acer hardware write** and only synchronizes the Windows power overlay.
+3. **Graceful backend warm-up:** If Acer services are still starting right after Windows sign-in, the startup probe performs cancellation-aware read-only retries within a 10-second deadline. If the backend only becomes reachable during deferred initialization, PredatorLite permits at most one pending startup restore attempt.
+4. **Windows resume (`PBT_APMRESUMEAUTOMATIC`):** While the primary process is running (including when hidden in the tray), resume notifications are coalesced and consumed once on the next fresh telemetry snapshot. A simultaneous AC/battery transition still runs optional refresh-rate automation, but cannot trigger a duplicate operating-mode write or overwrite `LastAcMode` with firmware-reset state.
+
+<Aside type="caution" title="What Startup & Resume Never Replay">
+
+Automatic startup and resume restoration **never** replay:
+
+- Fan modes (`Max` or `Custom` curves)
+- Keyboard or chassis logo RGB lighting
+- GPU MUX routing changes
+- 80% battery charge limit writes
+- Display refresh rate, LCD overdrive, or other device switches
+
+All of those settings require an explicit user action (or explicit power-source refresh-rate transition while running).
+
+</Aside>
+
+## Related Guides
+
+- [Fan Control & FanGuard](../fan-control/) — Learn how `Silent`/`Eco` interact with `Custom` curves and `FanGuard`.
+- [Hardware Safety](../../safety/hardware-safety/) — Full invariants for serialized hardware operations and automatic restoration.

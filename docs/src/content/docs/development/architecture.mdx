@@ -1,0 +1,163 @@
+---
+title: Architecture Overview
+description: Solution structure, strict dependency boundaries, manual composition root, concurrency gates, critical vs deferred startup, source-generated JSON, and ReadyToRun vs Native AOT.
+---
+
+import { Aside, CardGrid, FileTree, LinkCard, Steps } from '@astrojs/starlight/components';
+
+PredatorLite is structured around strict layering: hardware protocol details live exclusively inside `PredatorLite.Platform.Windows`, domain rules and fan-curve safety live in platform-neutral `PredatorLite.Core`, and UI orchestration flows through a single `MainViewModel` without a dependency-injection container.
+
+## Solution Layout & Dependency Direction
+
+`PredatorLite.slnx` contains five production projects, one xUnit test project, and one BenchmarkDotNet project. The Microsoft Store MSIX packaging project (`src/PredatorLite.Package`) intentionally lives outside `PredatorLite.slnx` so ordinary builds do not require Visual Studio WAP/MSIX targets.
+
+<FileTree>
+
+- src/
+  - PredatorLite.App/ WinUI 3 UI, Fluent 2 theme, tray, OSD, single-instance entry, `MainViewModel`
+  - PredatorLite.Core/ Platform-neutral models, `IPredatorPlatform`, settings, logging, `FanCurveEngine` (`net10.0`)
+  - PredatorLite.Platform.Windows/ `PredatorPlatform`, AcerService/AASSvc, Care Center, Quick Access, WMI, read-only telemetry
+  - PredatorLite.FanGuard/ Current-user watchdog restoring Auto fan control on lost heartbeat or exit
+  - PredatorLite.ElevatedHelper/ Fixed-allowlist elevated service manager (zero hardware-protocol dependency)
+  - PredatorLite.Package/ Microsoft Store WAP/MSIX packaging project (outside `PredatorLite.slnx`)
+- tests/
+  - PredatorLite.Tests/ xUnit coverage for Core, Platform, FanGuard, and ElevatedHelper (no App reference)
+- benchmarks/
+  - PredatorLite.Benchmarks/ Packet codec, fan-curve, and telemetry-merging microbenchmarks
+- build/ Publish, Inno Setup installer, signing gates, Store MSIX, UI automation, startup & AOT scripts
+- docs/ Architecture, hardware safety, protocol provenance, QA checklists, and documentation site
+- licenses/ Third-party license texts copied into release layouts
+
+</FileTree>
+
+### Target Frameworks & Strict References
+
+- **`PredatorLite.Core`** targets plain `net10.0` and must never depend on WinUI, Windows App SDK, or Acer implementations.
+- **All Windows projects** target `net10.0-windows10.0.26100.0` (`win-x64`) on .NET 10 SDK `10.0.302` with Microsoft Windows App SDK `2.3.1`.
+- **`PredatorLite.App`** is unpackaged, x64-only, framework-dependent (for GitHub builds; `.NET 10` self-contained for Store MSIX builds), and runs `asInvoker`.
+
+```text
+Dependency direction:
+
+  PredatorLite.App             --> Core, Platform.Windows
+                                   (copies FanGuard & non-Store ElevatedHelper beside App
+                                    with ReferenceOutputAssembly="false")
+  PredatorLite.Platform.Windows --> Core
+  PredatorLite.FanGuard        --> Core, Platform.Windows
+  PredatorLite.ElevatedHelper  --> Core   (no hardware-protocol dependency)
+  PredatorLite.Tests           --> Core, Platform.Windows, FanGuard, ElevatedHelper
+                                   (deliberately does NOT reference PredatorLite.App)
+```
+
+## Runtime Boundaries & Manual Composition Root
+
+PredatorLite deliberately omits a runtime DI container to keep startup lean, predictable, and easy to audit.
+
+```text
+WinUI 3 UI (lazy pages) / System Tray / Click-Through OSD
+        |
+        v
+MainViewModel  ----->  JsonSettingsStore / FileAppLogger / Diagnostics ZIP
+        |
+        |  (serialized by _hardwareGate)
+        v
+IPredatorPlatform  (implemented by PredatorPlatform)
+   |                |                  |                  |                   |
+   v                v                  v                  v                   v
+AcerService     AcerSysMonitor     AcerCareCenter     Acer WMI          Windows Telemetry
+TCP 46933       TCP 46753          WSS 4343           root\WMI          Display / Power / LHM*
+
+MainViewModel  -- named-pipe heartbeat (2s PING, 5s timeout) --> PredatorLite.FanGuard
+Settings UI    -- explicit UAC action (GitHub builds only)  --> PredatorLite.ElevatedHelper
+
+* LibreHardwareMonitorLib is GPU + memory only (CPU/PawnIO/MSR permanently disabled).
+```
+
+### Entry Point & Lifetime Ownership
+
+- **`src/PredatorLite.App/Program.cs`** (`DISABLE_XAML_GENERATED_MAIN`): Owns the `[STAThread]` entry point, calls `WinRT.ComWrappersSupport.InitializeComWrappers()`, checks `ExtendedActivationKind.StartupTask`, registers `Microsoft.Windows.AppLifecycle.AppInstance` for single-instance redirection (with a COM-aware wait for secondary processes), detects cross-channel conflicts between GitHub and Microsoft Store installations, and boots WinUI with `DispatcherQueueSynchronizationContext`.
+- **`src/PredatorLite.App/App.xaml.cs`**: Acts as the manual composition root and deterministic shutdown owner (10-second `ShutdownTimeout`). Constructs `FileAppLogger`, `LocalizationService`, `DesktopUserInteraction`, `FanGuardClient`, `PredatorPlatform`, `JsonSettingsStore`, `QuickAccessModeKeySource`, and `MainViewModel`. Compile-time `#if STORE_DISTRIBUTION` switches swap `GitHubApplicationUpdateService` + `RegistryStartupRegistration` + conflict-service management for `PackagedStartupRegistration` and Store-owned updates.
+- **`MainViewModel`**: A CommunityToolkit `ObservableObject` (`[ObservableProperty]`, `[RelayCommand]`) shared across all lazily created views (`HomePage`, `CoolingPage`, `LightingPage`, `MonitorPage`, `SettingsPage`). UI commands flow strictly through `MainViewModel` -> `IPredatorPlatform` -> `PredatorPlatform`; hardware protocol identifiers never leak into Core or XAML code-behind.
+
+## Concurrency & Serialization Gates
+
+<Aside type="caution" title="Preserve concurrency boundaries when adding setters">
+  Not every `PredatorPlatform` setter acquires `_operationGate`. Whenever adding or modifying a hardware setter, audit both ViewModel and Platform serialization explicitly.
+</Aside>
+
+| Gate / mechanism | Scope | Purpose |
+| --- | --- | --- |
+| `MainViewModel._hardwareGate` | `SemaphoreSlim(1, 1)` | Serializes user-initiated hardware commands, power automation, and startup/resume operating-mode restoration across the app coordinator |
+| `PredatorPlatform._operationGate` | `SemaphoreSlim(1, 1)` | Serializes operating-mode, fan, and GPU-MUX Acer operations inside the platform layer |
+| `PredatorPlatform._probeGate` | `SemaphoreSlim(1, 1)` | Serializes critical startup and deferred capability probes so duplicate probes do not race |
+| `AcerServiceClient` command gate | Persistent TCP stream | Serializes request/response framing and drains unsolicited `AASSvc` JSON events on `127.0.0.1:46933` |
+| Immutable `FanCurve` snapshot | Custom fan control loop | Slider edits mutate UI draft view models only; the active telemetry loop evaluates an immutable validated copy |
+
+## Critical vs. Deferred Startup & Resume
+
+Startup is split into a **control-critical path** and **deferred initialization** so the tray, window, and operating-mode restore finish quickly without blocking on full capability enumeration or non-visible pages.
+
+<Steps>
+
+1. **Process entry & single-instance guard**
+
+   `Program.cs` initializes COM wrappers, checks whether a primary instance or conflicting distribution channel is already active, and redirects secondary launches to the primary UI dispatcher without re-running initialization.
+
+2. **WinUI bootstrap & lazy shell**
+
+   `App.xaml.cs` verifies Windows 11 24H2 (build 26100+), loads compiled language dictionaries, and constructs `MainWindow`.
+   - **Hidden startup** (`--background` or `StartupTask`) creates only the lightweight window and tray icon, deferring `MainShell` and every page until opened.
+   - **Visible startup** enters the shell's first rendering tick (`shell-ready`), then queues Mica/Acrylic backdrop setup, tray integration, window icon, dedicated PredatorSense key hook, and the lower Home graphics/display template for the next dispatcher turn. Navigation pages are instantiated lazily on first visit.
+
+3. **Concurrent settings load & critical startup probe**
+
+   `JsonSettingsStore` reads `%LocalAppData%\PredatorLite\settings.json` in parallel with `PredatorPlatform.ProbeStartupAsync()`, which queries device identity/BIOS, power state, `AASSvc` operating mode, and operational WMI operating-mode fallback. If the control backend is still starting, read-only probes retry within one cancellation-aware **10-second** deadline.
+
+4. **Single allowed operating-mode restore**
+
+   Once identity, power state, and a usable backend succeed, PredatorLite restores only the saved non-Eco mode (`LastAcMode`)—or `Eco` on battery when battery automation is enabled. If hardware is already in the target mode, zero Acer writes are sent and only the Windows power overlay is synchronized. Fan, lighting, GPU routing, battery limit, and device settings are never replayed.
+
+5. **Deferred initialization & background polling**
+
+   After marking `critical-ready`, `MainViewModel` asynchronously executes the full capability probe (dynamic `AASSvc` capability queries, WMI probes, `AcerCareCenter` probe, lighting topology), fetches the initial telemetry snapshot, starts optional listeners (Quick Access Mode key), inspects the Acer service inventory, and begins telemetry polling.
+
+</Steps>
+
+### Suspend / Resume & On-Demand Telemetry
+
+- **Windows resume (`PBT_APMRESUMEAUTOMATIC`):** The main HWND remains registered for power-resume notifications even when hidden to the tray. Resume events coalesce into a single pending restore consumed by the next fresh telemetry snapshot, preventing duplicate writes during simultaneous AC changes.
+- **Layered telemetry:** `ASMSvc` (`127.0.0.1:46753`) provides primary CPU/GPU temperatures, clocks, loads, and fan speeds; Acer WMI provides temperature/fan fallback; Windows processor counters provide CPU load/frequency fallback. `LibreHardwareMonitorLib` (GPU and memory sensors only) is instantiated on demand only while the Monitor page, OSD, or an active Custom fan curve requires extended telemetry.
+
+## Source-Generated `System.Text.Json`
+
+All persisted settings, diagnostic exports, and local protocol messages use source-generated `System.Text.Json` contexts instead of reflection-based serialization. Whenever a serialized model changes, update its corresponding context:
+
+| Context class | Project / file | Responsibility |
+| --- | --- | --- |
+| `PredatorLiteJsonContext` | `src/PredatorLite.Core/Services/PredatorLiteJsonContext.cs` | Versioned `AppSettings` (`settings.json` / `.bak`) |
+| `DiagnosticsJsonContext` | `src/PredatorLite.App/Services/DiagnosticsJsonContext.cs` | Redacted diagnostic archive JSON entries |
+| `AcerJsonContext` | `src/PredatorLite.Platform.Windows/Acer/AcerJsonContext.cs` | `AASSvc` and Acer System Monitor JSON payloads |
+| `CareCenterJsonContext` | `src/PredatorLite.Platform.Windows/Acer/AcerCareCenterClient.cs` | `AcerCCAgentSvis` (`wss://localhost:4343/`) messages |
+| `QuickAccessJsonContext` | `src/PredatorLite.Platform.Windows/SystemIntegration/QuickAccessModeKeySource.cs` | `AcerQAAgentSvis` (`wss://localhost:5141/`) messages |
+| `ElevatedHelperJsonContext` | `src/PredatorLite.ElevatedHelper/Program.cs` | `%ProgramData%\PredatorLite\service-backup.json` |
+
+Settings writes go through a temporary file followed by atomic replacement with a `.bak` rollback copy. Logging uses a single background writer that creates directories, enforces 7-day/size/count retention, redacts `%USERPROFILE%`, and drains queued writes during shutdown.
+
+## Deployment Model: Balanced ReadyToRun vs. Native AOT
+
+- **Balanced ReadyToRun (production GitHub mode):** `build/publish.ps1` publishes `App`, `FanGuard`, and `ElevatedHelper` separately for `win-x64` (`--self-contained false`) and composes one validated framework-dependent layout under `publish\win-x64` (80 MiB budget). Startup-critical assemblies (the 5 first-party DLLs plus `CommunityToolkit.Mvvm`, `H.NotifyIcon`, `H.NotifyIcon.WinUI`, and `Microsoft.WinUI`) are precompiled with ReadyToRun, while deferred telemetry libraries (`LibreHardwareMonitorLib`, `HidSharp`, etc.) and unused AI/ML/Widgets managed projections remain IL.
+- **Microsoft Store MSIX:** Packaged via `src/PredatorLite.Package` as a `.NET 10` self-contained x64 MSIX containing `PredatorLite.exe` and `PredatorLite.FanGuard.exe`, omitting `PredatorLite.ElevatedHelper.*` and the GitHub updater.
+- **Native AOT (audited candidate only):** Native AOT is self-contained for .NET and requires trimming—it is not a production mode. `build/aot-audit.ps1` verifies zero trim/AOT/CsWinRT/XAML warnings and intact PRI/XBF resources, and is currently blocked by unsuppressed trim/AOT diagnostics in `LibreHardwareMonitorLib`, `System.Management`, and transitive `HidSharp` (including ILC always-throw methods), plus an open Windows App SDK unpackaged Native AOT PRI/XBF publishing defect.
+
+<CardGrid>
+  <LinkCard
+    title="Building, Testing & Releases"
+    description="SDK setup, exact CI commands, UI automation, release channels, and Store MSIX packaging."
+    href="/PredatorLite/development/building-and-testing/"
+  />
+  <LinkCard
+    title="Performance & Startup Evidence"
+    description="Reference-machine benchmarks, startup scopes, ReadyToRun measurements, and AOT audit."
+    href="/PredatorLite/development/performance/"
+  />
+</CardGrid>

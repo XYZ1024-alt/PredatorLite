@@ -1,0 +1,141 @@
+---
+title: 硬件安全边界
+description: PredatorLite 的实时后端能力探测授权模型、允许与禁止的硬件控制项、自动运行模式恢复、自定义风扇不变量与权限恢复边界。
+---
+
+import { Aside, Card, CardGrid, LinkCard } from '@astrojs/starlight/components';
+
+PredatorLite 是面向 Acer Predator 设备的独立、非官方 PredatorSense 替代方案。所有硬件写入路径均围绕**实时能力探测、操作串行化、有界指令、结果回读与故障恢复**设计，绝不凭营销机型名称盲目下发硬件指令。
+
+<Aside type="caution" title="独立非官方工具声明">
+  PredatorLite 不是 Acer 官方产品，也不隶属于或代表 Acer 授权。硬件控制本身存在固有风险；在修改风扇、显卡路由或电源策略前，请先了解本页记录的安全边界，并确认当前设备的后端服务状态。
+</Aside>
+
+## 基于实时后端能力探测的写入授权
+
+硬件写入的门控条件是当前设备上的**实时后端能力探测**，而非参考目录中的机型名称匹配。每次硬件写入必须同时满足以下两项前提：
+
+1. 对应的 `AASSvc`/AcerService、Acer WMI、Acer Care Center（`wss://localhost:4343/`）或 Windows 显示 API 能力已在当前设备上探测成功。
+2. 写入请求处于目标 Profile 规定的有界取值与传输策略范围内。
+
+仓库目录中维护着经过完整物理验证的参考 Profile，以及面向其他设备的通用回退 Profile：
+
+| Profile 标识 | 厂商别名 | 机型 | BIOS | 授权与探测定位 |
+| --- | --- | --- | --- | --- |
+| `acer-predator-phn16-71-v1.20` | `Acer`、`Acer Incorporated` | `Predator PHN16-71` | `V1.20` | 完整物理验证参考 Profile（Windows 11 24H2 build 26100+ x64）；覆盖运行模式、风扇、GPU MUX、电池健康、灯光、逐项探测的设备开关（含预注册的 `PanelDynamicRefresh` 与 `SoundMode`）以及显示器枚举刷新率 |
+| `acer-generic-unverified` | 任意其他身份（`*`） | `*` | `*` | 通用回退 Profile；开放相同的核心控制面，并强制执行完全一致的传输通道、回读校验与 FanGuard 守护要求 |
+
+仅检测到某个 Acer 服务存在或某个 WMI 类存在，**绝不构成写入授权**；必须由实时探测确认该能力可用，控件才会开放写入。若后端缺失、功能探测失败或回读条件不满足，对应控件将保持只读或不可用。
+
+<Aside type="note" title="普通用户只读遥测边界">
+  CPU/GPU 主遥测通过普通用户权限的 `ASMSvc` 本地套接字（`127.0.0.1:46753`）读取。`LibreHardwareMonitorLib` 严格限定为 GPU 与内存传感器并**始终禁用 CPU 后端**，因此遥测不需要修改 PawnIO ACL、不需要提权代理或新的特权服务，且兼容 Windows 内存完整性（HVCI）。
+</Aside>
+
+## 允许的控制项与安全机制
+
+所有硬件控制操作遵循统一的执行约束：
+
+<CardGrid>
+  <Card title="操作串行化闸门" icon="setting">
+    用户发起的硬件工作流由 `MainViewModel._hardwareGate` 串行化；平台层的运行模式、风扇与 GPU MUX 操作同时由 `PredatorPlatform._operationGate` 串行化，防止并发写入重叠。
+  </Card>
+  <Card title="有界指令与回读校验" icon="approve-check">
+    每项操作仅发送对应控件的有界合法值；凡传输端点支持状态查询的控制项均执行结果回读验证，多步操作部分失败时绝不伪报成功。
+  </Card>
+  <Card title="失败保留原状态" icon="warning">
+    当后端拒绝、超时或回读不一致时，界面与持久化设置均保留之前的有效状态，并明确向用户报告失败原因。
+  </Card>
+  <Card title="可验证的故障恢复" icon="rocket">
+    全速与自定义风扇受独立普通用户进程 `FanGuard` 看护；LCD 响应加速失败时尝试回滚刷新率；静默回退与异常恢复过程均写入脱敏日志。
+  </Card>
+</CardGrid>
+
+下表汇总了当前允许的所有硬件控制项、主/回退通道及验证策略：
+
+| 控制项 | 允许值范围 | 主传输 / 回退传输 | 回读验证与恢复行为 |
+| --- | --- | --- | --- |
+| **运行模式** | 安静（Silent）、均衡（Balanced）、性能（Performance）、极速（Turbo）、节能（Eco） | `AASSvc`/AcerService；已文档化的 Acer WMI 回退 | AcerService/WMI 回读校验；启动时硬件状态已匹配则不发送 Acer 写入 |
+| **风扇模式** | 自动（Auto）、全速（Max）、自定义（Custom `20–100%`） | `AASSvc`/AcerService；已文档化的 Acer WMI 回退 | Max/Custom 须持有 FanGuard 租约；可用端点执行模式回读；有界写入失败时恢复 Auto |
+| **显卡路由（GPU MUX）** | 独显直连 `1`；混合显卡按 `SUPPORT_GPU_MODE_CAPABILITY` 位掩码解析为 `2`（Advanced Optimus）或 `0`（Optimus） | **仅 `AASSvc`/AcerService**（无 BIOS/WMI 回退） | 精确线值回读；变更前需用户确认重启，变更后提示重启生效 |
+| **电池健康** | `80%` 充电上限开/关 | `BatteryControl` WMI；不可用或被拒时回退 `AcerCareCenter`（`wss://localhost:4343/`） | WMI 或 Care Center `BatteryHealthy` `Get` 回读校验 |
+| **键盘与机身标志灯光** | 文档化灯效、规范 `#RRGGBB` 颜色、亮度 `1–5`、速度 `1–5`、方向 `1–4` | `AASSvc`/AcerService（经 `AcerLightingService` 路由） | 键盘写入必需；机身标志灯（`device: 4`）按实时能力探测门控，不支持标志灯的机型仅应用键盘灯光而不整体报错 |
+| **设备开关** | 仅 Profile 授权且逐项探测可写的功能 | `AASSvc`/AcerService（含 `BACKLIGHT_30S` 键盘背光超时回退）或已文档化 WMI | 支持查询的功能执行回读；不受支持的功能保持只读 |
+| **屏幕刷新率与响应** | 当前活动显示器枚举的刷新率模式 | Windows 显示 API | 当前刷新率回读；LCD 响应加速失败时尝试回滚刷新率 |
+
+## 自动运行模式恢复（启动与睡眠唤醒）
+
+主实例启动、供电状态自动化切换（交流电/电池）以及已注册的 Windows 睡眠唤醒（`PBT_APMRESUMEAUTOMATIC`）事件，可在读取设备身份、BIOS、当前供电状态与可用控制后端后，至多恢复**一个**运行模式：
+
+- **目标模式规则：** 恢复上次成功选择的非节能模式（`LastAcMode`）；若用户主动启用了“电池供电自动节能”且当前处于电池供电，则切换至节能（Eco）。启用电池自动化但供电状态未知时，不执行任何写入。
+- **幂等不冗余写入：** 若刚从硬件读取到的当前模式已经与目标模式一致，PredatorLite **不会发送任何 Acer 写入指令**，仅同步对应的 Windows 电源叠加层（效率、平衡或性能）。
+- **唤醒事件合并：** 系统唤醒通知会合并去重并由下一份新鲜遥测快照消费一次；同时发生的插拔电源事件不会触发第二次运行模式写入，也不会用固件重置后的模式覆盖已保存的交流电意图。
+- **永不重放其他硬件设置：** 自动恢复**绝不重放**风扇模式/曲线、灯光、显卡路由、80% 充电上限或设备开关设置。
+- **安静/节能风扇过渡保护：** 从自定义风扇切换至安静或节能模式前，会先将风扇恢复为自动并校验成功；若无法验证已恢复自动，则阻止本次运行模式切换。
+
+## 自定义风扇安全不变量与 FanGuard
+
+为防止散热失控，PredatorLite 对风扇控制实施硬性曲线不变量与独立看门狗租约：
+
+- 曲线温度节点必须**严格递增**，转速随温度**非递减**，转速严格限幅在 `20–100%` 之间。
+- CPU 与 GPU 两条曲线的最终节点均锁定为 **`95 °C / 100%`**，不可编辑或移除。
+- 运行期求值在温度达到或超过 `95 °C` 时强制输出 `100%`；处于自定义模式期间若传感器温度缺失，一律按 `95 °C`（即 `100%` 转速）处理，绝不静默降速。
+- 应用全速（Max）或自定义（Custom）前，必须先启动当前用户看门狗 `PredatorLite.FanGuard.exe`，完成仅限当前用户的命名管道握手并在平台层登记有效租约。
+- 主程序每 2 秒发送一次心跳；若租约失效、管道断开、主程序退出或 **5 秒**内未收到心跳，平台层将禁止后续自定义写入，FanGuard 自动恢复 EC 自动风扇控制。
+- **所有权边界：** 仅当本进程曾成功建立 Max/Custom 控制权时，正常退出才会恢复 Auto，不会误改启动前已存在的手动风扇状态。
+
+关于曲线编辑界面与故障演练细节，请参阅[风扇控制与安全守护](../../features/fan-control/)。
+
+## 明确禁止的控制路径
+
+<Aside type="danger" title="以下硬件写入路径被明确排除">
+  PredatorLite 不实现、也不接受新增以下任何高风险路径：
+
+  - 纯核显（iGPU-only）或 Endurance 模式切换
+  - 在 Windows 中禁用显示适配器
+  - 用户级 CPU/GPU 超频（Overclocking）
+  - 修改 PL1/PL2 或其他功耗墙参数
+  - 降压（Undervolting）
+  - PawnIO、IntelMSR 或任意 EC（嵌入式控制器）直接访问
+  - NVAPI 写入路径
+  - BIOS / vBIOS 写入与刷写工具
+  - 厂商固件或 ROM 镜像分发
+</Aside>
+
+显卡路由永久限定为 `AASSvc`/AcerService 单通道且必须经用户重启确认。任何新 Profile 均不得引入上述任意 EC/MSR/NVAPI 或固件写入接口。
+
+## 权限隔离与恢复边界
+
+- **普通用户主进程：** 主程序 `PredatorLite.exe` 与 `PredatorLite.FanGuard.exe` 始终使用 `asInvoker` 清单以普通用户运行。
+- **受限提权辅助程序（仅 GitHub 版）：** `PredatorLite.ElevatedHelper.exe` 不包含任何硬件协议依赖，仅接受 `disable` 与 `restore` 两个子命令、固定计划任务 `\PredatorSenseLauncher` 与固定备份路径 `%ProgramData%\PredatorLite\service-backup.json`，且启动前校验位于受保护安装目录（如 `%ProgramFiles%\PredatorLite`）。其编译期服务白名单拆分为两组：
+  - `disable` 仅作用于 `AcerDIAgentSvis`、`AcerDeviceEnablingServiceV2` 与 `PredatorService`（**永不停用 `AcerCCAgentSvis`**，以保留普通用户 80% 充电上限回退通道）。
+  - `restore` 与备份校验除上述三项外，额外接受旧版备份中的 `AcerCCAgentSvis` 条目，确保早期备份可完整恢复。执行任何提权服务操作前均会重新校验备份文件合法性。
+- **独立自动风扇恢复：** FanGuard 恢复自动风扇时不依赖 Profile 校验，优先通过 `AASSvc` 重试并执行回读验证，失败后回退 Acer WMI；任何恢复失败或无回读验证的状态都会如实记录日志，绝不伪报为已验证成功。
+- **运行时密钥隔离：** 本机 AES 注册表值、派生的 `PacketId = 0` JWT 签名密钥与质询令牌绝不写入日志、提交仓库或导出到诊断包（`control-interfaces.json` 仅记录元数据）。
+
+## 参考 Profile 的验证标准
+
+参考 Profile 用于标识**已在真机完整验证**的设备基线，服务于诊断标注、回归测试与“已完整验证”文档声明，而非写入门控。将新设备录入参考目录必须具备全部以下证据：
+
+1. 精确的厂商别名、型号与 BIOS 版本标识。
+2. 验证机的 Windows 版本/构建号与架构元数据。
+3. 针对每项控制功能的独立抓包或接口观测证据。
+4. 明确的值映射、能力探测与传输回退规则。
+5. 受支持端点的回读验证记录。
+6. 失败路径、部分写入与 FanGuard 恢复测试覆盖。
+7. 在精确机型与 BIOS 上的完整手动验证。
+8. 脱敏后的证据记录与独立评审结论。
+
+缺少上述完整证据的机型不会被录入参考目录，但仍可通过通用 Profile 与实时能力探测正常使用。完整模板见[参与贡献与硬件 Profile 提案](../../development/contributing/)，原始英文规范见仓库 [`docs/hardware-safety.md`](https://github.com/XYZ1024-alt/PredatorLite/blob/main/docs/hardware-safety.md)。
+
+<CardGrid>
+  <LinkCard
+    title="协议来源与平台接口"
+    description="查看 AASSvc、WMI、Care Center 与 RGB 协议的净室规范与开源溯源。"
+    href="/PredatorLite/zh-cn/safety/protocol-provenance/"
+  />
+  <LinkCard
+    title="隐私与安全策略"
+    description="了解零遥测承诺、日志与密钥脱敏边界以及漏洞私下上报方式。"
+    href="/PredatorLite/zh-cn/safety/privacy-and-security/"
+  />
+</CardGrid>

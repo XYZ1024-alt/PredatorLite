@@ -1,0 +1,112 @@
+---
+title: Lighting, Display, Battery & Telemetry
+description: Keyboard and capability-gated chassis logo RGB lighting, 80% battery charge limit with Acer Care Center fallback, reboot-confirmed GPU MUX routing, display refresh rate and LCD overdrive, and live HVCI-safe hardware telemetry.
+---
+
+import { Aside, TabItem, Tabs } from '@astrojs/starlight/components';
+
+Beyond operating modes and fan control, PredatorLite unifies RGB lighting, battery health, GPU routing, display refresh rate / LCD overdrive, and live ordinary-user hardware telemetry behind capability-gated controls.
+
+## Keyboard & Chassis Logo RGB Lighting
+
+Lighting is routed through `AASSvc` (`127.0.0.1:46933`, packet `100`, `Function="LIGHTING"`) and `AcerLightingService`. Changes you make on **Home** or **Lighting** update the live UI preview only and are written to hardware **only when you click Apply**. Lighting is never replayed automatically at startup.
+
+### Four-Zone Static vs. Dynamic Effects
+
+- **Static (`device: 1`):** Displays an interactive four-zone keyboard deck arranged left-to-right (`Zone 1`–`Zone 4`). Click any zone to pick its normalized `#RRGGBB` color independently; the separate **Logo color** picker sets the chassis logo color when logo lighting is supported.
+- **Dynamic effects (`device: 0`):** Uses a unified **Primary color** (`#RRGGBB`) with **Brightness** (`1–5`), **Speed** (`1–5`), and **Direction** (`1–4`). Your four static zone colors are preserved for the next time you switch back to Static.
+
+| UI Effect | Acer Wire Identifier | Brightness / Speed / Direction |
+| --- | --- | --- |
+| **Static** | `STATIC` | Brightness (`1–5`), 4 zone colors |
+| **Breathing** | `BREATHING` | Brightness (`1–5`), Speed (`1–5`), Direction (`1–4`) |
+| **Neon** | `NEON` | Brightness (`1–5`), Speed (`1–5`), Direction (`1–4`) |
+| **Wave** | `WAVE` | Brightness (`1–5`), Speed (`1–5`), Direction (`1–4`) |
+| **Ripple** | `SHIFTING` | Brightness (`1–5`), Speed (`1–5`), Direction (`1–4`) |
+| **Zoom** | `ZOOM` | Brightness (`1–5`), Speed (`1–5`), Direction (`1–4`) |
+| **Meteor** | `METEOR` | Brightness (`1–5`), Speed (`1–5`), Direction (`1–4`) |
+| **Twinkling** | `TWINKLING` | Brightness (`1–5`), Speed (`1–5`), Direction (`1–4`) |
+
+### Capability-Gated Chassis Logo (`device: 4`)
+
+During deferred probing, PredatorLite queries `SUPPORT_KEYBOARD_INFO`, `GET_CONNECTED_DEVICE`, and `LIGHTING` with `Parameter: {"device": 4}`:
+
+- **Models with a `device: 4` chassis logo** (such as the validated `Predator PHN16-71`): The **Chassis logo lighting** toggle is enabled. Clicking **Apply** sends and checks both the keyboard and logo payloads (turning logo lighting off sends brightness `0`). If the logo write fails, PredatorLite reports a partial failure rather than claiming full success.
+- **Models without a `device: 4` logo LED:** `LogoLightingAvailable` resolves to `false`, the logo toggle stays disabled, and clicking **Apply** writes the keyboard payload cleanly without failing on a missing logo target.
+
+## 80% Battery Charge Limit
+
+Toggle **80% charge limit** directly on the **Home → Battery** card to cap battery charging at 80% for long-term battery health.
+
+PredatorLite uses a two-tier ordinary-user transport with verified read-back:
+
+1. **Primary (`BatteryControl` WMI):** Probes `root\WMI` `BatteryControl`. When accessible, writes the charge limit and reads back the WMI state to verify.
+2. **Automatic ordinary-user fallback (`AcerCCAgentSvis`):** On Windows 11 systems where Acer DCH driver ACLs deny `root\WMI` access under `asInvoker`, PredatorLite falls back automatically to Acer Care Center over `wss://localhost:4343/` (`BatteryHealthy` `Set`), followed by a `Get` read-back check (`0` = 80% Optimized, `1` = 100% Full, `2` = Adaptive).
+
+<Aside type="tip" title="Keep AcerCCAgentSvis Enabled">
+
+PredatorLite never elevates to read WMI and **never** disables `AcerCCAgentSvis` during conflict management so that the ordinary-user 80% charge-limit fallback remains functional.
+
+</Aside>
+
+## Graphics Routing (GPU MUX)
+
+Under **Home → Graphics and display**, PredatorLite exposes **Hybrid graphics** and **Discrete GPU direct** when `AASSvc` reports GPU routing capability:
+
+| UI Mode | Acer Wire Value | `SUPPORT_GPU_MODE_CAPABILITY` Bit | Behavior |
+| --- | ---: | --- | --- |
+| **Hybrid graphics** | `2` (preferred) or `0` | Bit 2 (`4`, Advanced Optimus) or Bit 0 (`1`, Optimus) | Uses bit `2` when supported (or when bitmask is absent, matching `PHN16-71`), otherwise falls back to bit `0`. |
+| **Discrete GPU direct** | `1` | Bit 1 (`2`) | Routes the internal panel directly to the discrete GPU. |
+
+- **AcerService-only & restart-confirmed:** GPU routing uses `AASSvc` exclusively (no BIOS/WMI/NVAPI fallback). Selecting a new mode displays a restart confirmation dialog first, verifies the **exact wire integer** via read-back, and shows a persistent reboot-required notice until Windows restarts.
+- **Explicitly out of scope:** PredatorLite never exposes an iGPU-only / Endurance mode and never disables Windows display adapters.
+
+## Display Refresh Rate, LCD Overdrive & Device Switches
+
+On **Home → Graphics and display**:
+
+- **Refresh rate:** Populated strictly from modes enumerated by the active display through the Windows Display API (`DisplayController`). Enable **Settings → Automation and shortcuts → Switch refresh rate with power source** to automatically switch to the lowest enumerated rate on battery and the highest on AC.
+- **LCD overdrive:** Toggles panel response overdrive (`LCD_OVERDRIVE` via `AASSvc`, with `AcerGamingFunction` WMI fallback) when you click **Apply** alongside your chosen refresh rate.
+- **Automatic refresh-rate rollback:** If applying **LCD overdrive** fails after the display refresh rate changes, PredatorLite automatically rolls the refresh rate back to its previous value so your display is not left in a half-applied state.
+
+<Aside type="note" title="Platform-Probed Device Switches & Feature Scope">
+
+At the platform capability layer (`IPredatorPlatform` and diagnostics exports), PredatorLite also individually probes Acer device switches—`WIN_KEY`, `STICKY_KEY`, `BOOT_SOUND`, `LCD_OVERDRIVE`, `KeyboardBacklightTimeout` (`APGeAction` WMI with `AASSvc` `BACKLIGHT_30S` fallback), `PANEL_DFR_MODE`, `SOUND_MODE`, and read-only `BATTERY_BOOST`—keeping unsupported settings read-only.
+
+Features without verified platform implementations in PredatorLite (such as USB power-off charging or custom boot animations) are intentionally not exposed.
+
+</Aside>
+
+## Live Hardware Telemetry & Performance OSD
+
+The **Monitor** tab organizes real-time metrics into three cards, and the optional topmost click-through **OSD** (**Settings → Show performance overlay**) keeps key metrics visible over desktop apps.
+
+<Tabs>
+<TabItem label="Monitored Metrics">
+
+- **CPU card:** Temperature (°C), Load (%), Clock (MHz), and CPU Fan (RPM).
+- **GPU card:** Temperature (°C), Load (%), Power (W), Clock (MHz), and GPU Fan (RPM).
+- **System card:** Memory (RAM used/total GB), VRAM (used/total GB), Battery (%), Power source (AC adapter / Battery), Active Refresh Rate (Hz), Operating Mode, and Fan Mode.
+- **Performance OSD:** Active Operating Mode, Fan Mode, CPU temperature, GPU temperature, CPU fan RPM, and a **Stale data** indicator if telemetry stalls.
+
+</TabItem>
+<TabItem label="HVCI-Safe Data Sources">
+
+PredatorLite reads telemetry completely as an **ordinary user (`asInvoker`)** and remains compatible with **Windows Memory Integrity (HVCI)**:
+
+1. **Primary (`ASMSvc`, `127.0.0.1:46753`):** Supplies CPU/GPU temperature, clock, load, and fan RPM on every polling cycle.
+2. **Fallbacks:** Accessible Acer WMI temperature/fan sensors and standard Windows processor counters supply partial data if `ASMSvc` is absent.
+3. **On-demand extended telemetry (`LibreHardwareMonitorLib`):** Instantiated **only** while the **Monitor** tab is visible, the **OSD** is enabled, or a **Custom** fan curve is running—providing GPU power, VRAM, and memory readings. Its **CPU backend is permanently disabled**, so PredatorLite never loads PawnIO, IntelMSR, or any elevated kernel driver.
+
+</TabItem>
+</Tabs>
+
+### Polling Cadence & Stale-Data Detection
+
+- **Adaptive polling:** Telemetry refreshes every **2 seconds** while the main window is visible, the OSD is enabled, or a Custom fan curve is active, and slows to **15 seconds** when hidden in the tray.
+- **Stale-data detection:** After **3 consecutive polling cycles** without live primary telemetry, PredatorLite displays a **Stale data** caution badge on both the **Monitor** tab and the **OSD** instead of silently presenting frozen numbers as current.
+
+## Related Guides
+
+- [Acer Services & Conflict Management](../acer-services/) — Required services behind lighting, charge limit fallback, and telemetry.
+- [Protocol Provenance](../../safety/protocol-provenance/) — Clean-room interoperability documentation for `AASSvc`, `ASMSvc`, and `AcerCareCenter`.

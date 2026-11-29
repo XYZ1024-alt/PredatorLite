@@ -1,0 +1,88 @@
+---
+title: Compatibility
+description: How PredatorLite authorizes hardware writes through live backend capability probing, the validated Predator PHN16-71 BIOS V1.20 reference profile, generic-profile support, and read-only fallback behavior.
+---
+
+import { Aside, Badge, Card, CardGrid } from '@astrojs/starlight/components';
+
+PredatorLite never authorizes hardware writes based solely on a matching "Predator" or "Nitro" marketing name. Instead, every control is gated by a **live backend capability probe** executed against the installed Acer services, WMI interfaces, or Windows display APIs on your current machine.
+
+## How Write Authorization Works
+
+During startup and deferred initialization, `PredatorPlatform` inspects your machine's identity (`Manufacturer`, `Model`, `BIOS`, Windows build) and probes each backend directly:
+
+1. **`AASSvc` / AcerService (`127.0.0.1:46933`):** Queries operating modes, fan control, GPU routing, lighting (including optional chassis logo `device: 4`), and device settings. Supports PredatorSense/NitroSense 5.1+ per-connection `PacketId = 0` HS256 JWT challenge authentication and optional registry AES-ECB transport encryption automatically.
+2. **Acer WMI (`root\WMI`):** Probes `AcerGamingFunction`, `APGeAction`, and `BatteryControl` when accessible under standard user (`asInvoker`) privileges.
+3. **Acer Care Center (`wss://localhost:4343/`):** Probed as an ordinary-user fallback for the **80% battery charge limit** when `BatteryControl` WMI is unavailable or returns `AccessDenied`.
+4. **Windows Display API:** Enumerates the refresh rates advertised by your active display.
+
+A control becomes interactive **only** when its backend probe succeeds and the command stays within PredatorLite's bounded value and verification rules.
+
+## Reference Profile vs. Generic Profile
+
+<CardGrid>
+<Card title="Validated Reference Profile" icon="approve-check">
+
+<Badge text="acer-predator-phn16-71-v1.20" variant="success" />
+
+- **Manufacturer:** `Acer` / `Acer Incorporated`
+- **Model:** `Predator PHN16-71`
+- **BIOS:** `V1.20`
+- **OS:** Windows 11 24H2 (build 26100+) x64
+
+Every control path, read-back check, lighting payload (including `device: 4` logo LED), and `FanGuard` recovery path is manually and regression-validated on this exact hardware and BIOS baseline.
+
+</Card>
+<Card title="Generic Profile (Other Acer Models & BIOS)" icon="laptop">
+
+<Badge text="acer-generic-unverified" variant="caution" />
+
+Every other Acer Predator or Nitro model—or any other BIOS revision of `PHN16-71`—resolves automatically to `acer-generic-unverified`.
+
+It exposes the **same control surface** with the same live capability probes, `AASSvc` 5.x authentication/AES handling, read-back verification, and `FanGuard` thermal safety requirements.
+
+</Card>
+</CardGrid>
+
+### What Adapts Dynamically on Generic Profiles
+
+Rather than hardcoding `PHN16-71` assumptions across all laptops, PredatorLite queries `AASSvc` capability packets (`PacketId = 0`, `30`, `40`) and live endpoints at runtime:
+
+| Capability | Dynamic Probe Behavior |
+| --- | --- |
+| **Operating modes** | Queries `OPERATING_MODE` and `SUPPORT_OPERATING_MODE_CAPABILITY` (`AASSvc` primary, `AcerGamingFunction` WMI fallback). |
+| **Fan topology** | Queries `FAN_CONTROL` and `SUPPORT_FAN_CONTROL` to read fan names, indices, and custom speed bounds, while preserving PredatorLite's minimum `20%` floor and `95 °C / 100%` safety endpoint. |
+| **GPU MUX bitmask** | Queries `GPU_MODE` and `SUPPORT_GPU_MODE_CAPABILITY` to select wire value `2` (Advanced Optimus) or `0` (Optimus) for **Hybrid graphics** and `1` for **Discrete GPU direct**, verifying the exact wire value on read-back. |
+| **Keyboard & chassis logo RGB** | Queries `LIGHTING`, `SUPPORT_KEYBOARD_INFO`, `GET_CONNECTED_DEVICE`, and `LIGHTING` for `device: 4`. On laptops without a `device: 4` logo LED, the logo toggle is disabled and keyboard lighting applies independently. |
+| **Battery 80% charge limit** | Tries `BatteryControl` WMI first; falls back automatically to ordinary-user `AcerCCAgentSvis` (`wss://localhost:4343/`) with `Get` read-back verification. |
+| **Keyboard backlight timeout** | Tries `APGeAction` WMI first; falls back automatically to `AASSvc` (`BACKLIGHT_30S`) when WMI returns `AccessDenied`. |
+
+<Aside type="caution" title="Unvalidated Hardware Caveat">
+
+Because Acer service builds, WMI ACLs, and EC firmware behavior vary across Predator/Nitro generations and BIOS versions, individual controls on `acer-generic-unverified` devices may remain unavailable or behave differently from the `PHN16-71` V1.20 baseline. Test each control carefully on your own device and never force unsupported operations.
+
+</Aside>
+
+## Read-Only Behavior When No Acer Backend Responds
+
+If you run PredatorLite on a non-Acer PC, a system where Acer's services (`AASSvc`, `AcerCCAgentSvis`) and WMI bridge are stopped or uninstalled, or a device where none of the control backends respond:
+
+- `WriteBlockReason` resolves to `ControlBackendUnavailable` and the shell displays a **read-only notice banner**.
+- All Acer hardware write controls (**Operating mode**, **Fan control**, **Graphics routing**, **Lighting**, and **80% charge limit**) remain disabled.
+- Navigation, settings, local logs, diagnostic ZIP export, Windows display refresh-rate enumeration, and read-only telemetry (Windows processor counters plus restricted GPU/memory sensors when **Monitor** or **OSD** is open) continue to function safely.
+
+<Aside type="note" title="WMI AccessDenied Under Standard User Privileges">
+
+On Windows 11 with modern Acer DCH drivers, `root\WMI` dynamic data-block ACLs commonly return `AccessDenied` (`0x80041003`) to standard `asInvoker` processes. PredatorLite **never** requests elevation to bypass WMI ACLs—it records per-class WMI probe results in diagnostics and routes controls through ordinary-user local services (`AASSvc` on `46933`, `ASMSvc` on `46753`, and `AcerCCAgentSvis` on `4343`).
+
+</Aside>
+
+## Reporting Issues or Proposing a Reference Profile
+
+If a control fails or stays unavailable on your device:
+
+1. Open **Settings → Diagnostics** and click **Export diagnostics**.
+2. Inspect the exported ZIP if desired—PredatorLite records probe metadata in `control-interfaces.json` and redacts user profile paths, and **never** includes registry AES keys, JWT signing keys, or challenge tokens.
+3. Open an issue on [GitHub](https://github.com/XYZ1024-alt/PredatorLite/issues) with your exact laptop model, BIOS version, Windows 11 build, and the redacted diagnostic archive.
+
+To propose adding a new fully validated reference profile to the catalog, review the independent evidence, capture, testing, and manual-validation requirements in [Hardware Safety](../../safety/hardware-safety/) and [Contributing](../../development/contributing/).

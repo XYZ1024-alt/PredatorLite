@@ -1,0 +1,133 @@
+---
+title: Contributing & Hardware Profiles
+description: Contribution guidelines, C#/XAML/bilingual localization standards, PR checklist, and evidence requirements for proposing a validated reference hardware profile.
+---
+
+import { Aside, CardGrid, LinkCard, Steps } from '@astrojs/starlight/components';
+
+PredatorLite controls real laptop hardware. Correctness, recovery behavior, and clean-room provenance always take priority over feature breadth.
+
+## Before Opening a Change
+
+- Search existing [issues](https://github.com/XYZ1024-alt/PredatorLite/issues) and keep each pull request focused on one cohesive change.
+- Read [Hardware Safety Boundary](../../safety/hardware-safety/) and [Protocol Provenance & Interfaces](../../safety/protocol-provenance/) before modifying any hardware-facing path.
+- Never commit or attach proprietary Acer binaries, drivers, firmware, ROMs, decompiled output, vendor artwork, serial numbers, runtime AES/JWT secrets, or unredacted diagnostics. Any local `PreySense/` research folder is excluded from the repository and must never be staged or derived from.
+- Report security-sensitive issues privately via [Privacy & Security](../../safety/privacy-and-security/#security-policy-and-vulnerability-reporting)—never in a public issue.
+- By submitting a contribution, you agree that it is your original work (or that you have the right to submit it) licensed under PredatorLite's [MIT License](https://github.com/XYZ1024-alt/PredatorLite/blob/main/LICENSE).
+
+## Coding, XAML & Localization Standards
+
+Root [`.editorconfig`](https://github.com/XYZ1024-alt/PredatorLite/blob/main/.editorconfig) and `Directory.Build.props` are authoritative—warnings, analyzer findings (`EnableNETAnalyzers`, `AnalysisMode=Recommended`), NuGet audit advisories (`NU1901`–`NU1904`), and formatting diffs fail the build.
+
+### C# & Async Conventions
+
+- **Formatting:** UTF-8, LF line endings, final newline, spaces only (**4-space** indentation for C#; **2-space** indentation for XAML, XML, `.csproj`, `.props`, `.slnx`, and YAML).
+- **Language style:** File-scoped namespaces, nullable reference types enabled, implicit usings, explicit local types (avoid `var` for built-in or non-apparent types per `.editorconfig`), `PascalCase` for types and public members, `camelCase` for parameters, locals, and private fields, and `I` prefixes for interfaces.
+- **Async & disposal:** Use `Async` suffixes, propagate `CancellationToken`, dispose deterministically, and apply `ConfigureAwait(false)` in non-UI platform and library code.
+- **JSON serialization:** Update the corresponding source-generated `JsonSerializerContext` (`PredatorLiteJsonContext`, `DiagnosticsJsonContext`, `AcerJsonContext`, `CareCenterJsonContext`, `QuickAccessJsonContext`, or `ElevatedHelperJsonContext`) whenever serialized models change.
+- **Dependencies:** Prefer existing abstractions and protocol codecs over ad-hoc parsing; do not add new NuGet dependencies unless they materially improve correctness or match an established boundary.
+
+### WinUI 3, MVVM & Bilingual Localization
+
+- Use CommunityToolkit `[ObservableProperty]` and `[RelayCommand]` patterns in `MainViewModel`. Keep page code-behind limited to UI event handling, lazy navigation, and helpers required by compiled bindings.
+- Favor compiled `{x:Bind ..., Mode=OneWay}`, `{StaticResource ...}` for localized strings/styles, `{ThemeResource ...}` for theme-aware brushes, and explicit `AutomationProperties` names/IDs for interactive controls.
+- Keep every `.xaml` view paired with its `.xaml.cs` code-behind.
+- **Bilingual parity:** Add every new user-visible UI string with **identical keys** to both:
+  - `src/PredatorLite.App/Resources/Strings.enUS.xaml`
+  - `src/PredatorLite.App/Resources/Strings.zhCN.xaml`
+
+### Testing Expectations
+
+- Tests live in `tests/PredatorLite.Tests` (xUnit). Name files `<Subject>Tests.cs` and write behavior-describing method names (for example, `MissingSafetyEndpointIsRejected`).
+- Add focused unit tests for every changed safety invariant, protocol encoder/parser path, capability gate, persistence rule, startup policy, and companion (`FanGuard` / `ElevatedHelper`) allowlist or recovery path.
+- Run the full CI verification sequence from [Building, Testing & Releases](../building-and-testing/) before opening a pull request. Because the test project does not reference the WinUI App project, UI changes also require clean XAML compilation, `.\build\ui-tests.ps1`, applicable manual checks, and screenshots.
+
+## Pull Request Checklist
+
+Use an imperative Conventional Commit-style PR title such as `feat(platform): ...`, `fix(app): ...`, `test: ...`, or `refactor(app): ...`. Include all of the following in your PR description:
+
+- [ ] **User-visible behavior** and linked issues (plus screenshots for any visible WinUI change);
+- [ ] **Hardware and safety impact**, including serialization, capability-gate, and failure-recovery implications;
+- [ ] **Automated commands run** (restore, vulnerability audit, Release build, `dotnet format --verify-no-changes`, `dotnet test`, BenchmarkDotNet `Dry`);
+- [ ] **Manual checks performed** from `docs/manual-testing.md`;
+- [ ] **Hardware model and BIOS** used for any hardware-write validation (run as an ordinary user);
+- [ ] **Protocol provenance** for any newly introduced interoperability facts, packet IDs, or capability flags.
+
+## Proposing a Validated Reference Hardware Profile
+
+<Aside type="tip" title="Generic profile vs. reference profile">
+  Unlisted Acer Predator models already operate through `acer-generic-unverified` whenever live backend probes succeed. Proposing a **reference profile** in `HardwareTargetProfileCatalog` is how the project records hardware that has been fully validated end-to-end—never based solely on a matching Predator marketing name.
+</Aside>
+
+A target without complete, independently authored evidence is not promoted to a reference profile.
+
+<Steps>
+
+1. **Record exact machine identity**
+
+   Capture exact trimmed manufacturer aliases, model string, BIOS version, Windows build and architecture, validation machine ownership, and validation date.
+
+2. **Document every control in the matrix**
+
+   For each control (operating mode, fan mode/curve, GPU routing, battery health, lighting, device settings, display controls), record bounded values, primary transport, fallback, capability probe, read-back behavior, and failure/recovery outcome.
+
+3. **Verify failure, partial-write & FanGuard recovery**
+
+   Capture redacted request/response observations, rejected-value handling, partial-write behavior, read-back samples and timing, `FanGuard` timeout / parent-exit / normal-shutdown recovery results, and redacted manual test logs.
+
+4. **Submit catalog entry, tests & independent review**
+
+   Add the explicit catalog entry to `HardwareTargetProfileCatalog` with focused xUnit tests covering capability gating and failure paths (never removing or bypassing capability probes), and request an independent review.
+
+</Steps>
+
+### Hardware Profile Contribution Template
+
+Copy and complete this template (canonical copy in [`docs/hardware-profile-template.md`](https://github.com/XYZ1024-alt/PredatorLite/blob/main/docs/hardware-profile-template.md)) in your issue or pull request:
+
+```markdown
+## Identity
+
+- Profile ID:
+- Manufacturer aliases (exact values):
+- Model (exact value):
+- BIOS version (exact value):
+- Windows build and architecture:
+- Validation machine ownership and date:
+
+## Control matrix
+
+| Control | Allowed values | Primary transport | Fallback | Capability probe | Read-back | Failure/recovery result |
+| --- | --- | --- | --- | --- | --- | --- |
+| Operating mode | | | | | | |
+| Fan mode/curve | | | | | | |
+| GPU routing | | | | | | |
+| Battery health | | | | | | |
+| Lighting | | | | | | |
+| Device settings | | | | | | |
+| Display controls | | | | | | |
+
+## Evidence record
+
+- Request/response or observation references for every mapping:
+- Rejected values and transport errors:
+- Partial-write behavior:
+- Read-back samples and timing:
+- FanGuard timeout, parent exit and normal shutdown results:
+- Unknown model/BIOS read-only result:
+- Manual test log location after redaction:
+- Independent reviewer:
+```
+
+<CardGrid>
+  <LinkCard
+    title="Hardware Safety Boundary"
+    description="Mandatory safety invariants and out-of-scope hardware write paths."
+    href="/PredatorLite/safety/hardware-safety/"
+  />
+  <LinkCard
+    title="Building, Testing & Releases"
+    description="Complete build, formatting, test, and UI automation commands."
+    href="/PredatorLite/development/building-and-testing/"
+  />
+</CardGrid>

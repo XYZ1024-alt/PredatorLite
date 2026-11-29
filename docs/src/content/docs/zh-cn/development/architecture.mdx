@@ -1,0 +1,140 @@
+---
+title: 架构概览
+description: PredatorLite 解决方案项目布局、依赖方向、手动组合根、并发闸门、两阶段启动、源生成 JSON 序列化以及 ReadyToRun 与 Native AOT 现状。
+---
+
+import { Aside, CardGrid, FileTree, LinkCard, Steps } from '@astrojs/starlight/components';
+
+PredatorLite 基于 **.NET 10**（SDK `10.0.302`）与 **WinUI 3 / Microsoft Windows App SDK `2.3.1`** 构建，采用显式分层与手动组合根设计，将硬件协议细节严格隔离在平台层，让主界面始终以普通用户权限快速启动并保持确定性生命周期管理。
+
+## 解决方案结构与依赖方向
+
+`PredatorLite.slnx` 包含 **5 个生产项目**、**1 个单元测试项目**与 **1 个微基准测试项目**；Microsoft Store MSIX 打包项目位于 `src/PredatorLite.Package`，因依赖 Visual Studio WAP 目标而有意独立于解决方案之外。
+
+<FileTree>
+
+- PredatorLite.slnx
+- src/
+  - PredatorLite.App/ WinUI 3 界面、Fluent 2 主题、托盘/OSD、单实例激活、本地化与 MainViewModel
+  - PredatorLite.Core/ 平台无关模型、接口、设置持久化、启动策略、日志与风扇曲线安全引擎（net10.0）
+  - PredatorLite.Platform.Windows/ IPredatorPlatform 实现、AcerService/WMI/Care Center/系统监控与 Windows 只读遥测
+  - PredatorLite.FanGuard/ 当前用户风扇故障恢复看门狗
+  - PredatorLite.ElevatedHelper/ 窄边界提权冲突服务管理辅助程序（零硬件协议依赖）
+  - PredatorLite.Package/ Microsoft Store WAP/MSIX 打包项目（独立于 slnx）
+- tests/
+  - PredatorLite.Tests/ xUnit 测试（覆盖 Core、Platform、FanGuard、ElevatedHelper；有意不引用 WinUI App）
+- benchmarks/
+  - PredatorLite.Benchmarks/ BenchmarkDotNet 包编解码、风扇曲线与遥测合并微基准
+- build/ 发布、安装程序、签名门禁、Store 打包、UI 自动化、启动测量与 AOT 审计脚本
+- docs/ 架构、安全边界、协议溯源、服务依赖、性能证据与手动 QA 规范文档
+- licenses/ 随发布产物分发的第三方许可证文本
+
+</FileTree>
+
+目标框架与编译依赖边界严格单向流动：
+
+- **目标框架：** `PredatorLite.Core` 面向纯 `net10.0`（严禁依赖 WinUI 或任何 Acer 实现）；所有 Windows 项目面向 `net10.0-windows10.0.26100.0`（原生 x64 Windows 11 24H2+）。
+- **依赖方向：**
+  - `PredatorLite.App -> Core + Platform.Windows`
+  - `PredatorLite.Platform.Windows -> Core`
+  - `PredatorLite.FanGuard -> Core + Platform.Windows`
+  - `PredatorLite.ElevatedHelper -> Core`（无硬件协议引用）
+  - `PredatorLite.Tests -> Core + Platform.Windows + FanGuard + ElevatedHelper`
+- **伴生可执行文件边界：** `PredatorLite.App` 不链接 `FanGuard` 与 `ElevatedHelper` 的托管程序集，仅将编译输出复制到主程序同目录（发布脚本中则分别发布三个可执行项目并按归属精确合并）。
+
+## 运行期分层与手动组合根
+
+```text
+WinUI 3 UI / 系统托盘 / 性能浮窗 (OSD)
+        |
+        v
+MainViewModel  <---- 源生成 JSON 设置 / 脱敏日志 / 诊断 ZIP
+        |
+        v
+IPredatorPlatform (PredatorPlatform)
+   |                 |                  |                 |                 |
+   v                 v                  v                 v                 v
+AASSvc            ASMSvc          AcerCareCenter      Acer WMI       Windows 只读遥测
+TCP 46933         TCP 46753       WSS 4343            root\WMI       显示 / 电源 / LHM
+
+MainViewModel -- 仅当前用户命名管道心跳 (2s) --> PredatorLite.FanGuard.exe
+设置页 UI     -- 显式 UAC（仅 GitHub 版）     --> PredatorLite.ElevatedHelper.exe
+```
+
+PredatorLite **刻意不引入 DI 容器**，以保持启动链路透明、零反射开销并确保释放顺序可预测：
+
+- **`src/PredatorLite.App/Program.cs`：** 负责同步 STA 入口、COM 包装初始化、基于 `Microsoft.Windows.AppLifecycle.AppInstance` 的单实例注册与激活重定向（辅进程通过 COM 感知等待将激活转交主实例后退出）以及 WinUI Dispatcher 同步上下文启动。
+- **`src/PredatorLite.App/App.xaml.cs`：** 充当手动组合根与有序生命周期/退出管理者。在 `OnLaunched` 中显式装配日志器、本地化服务、`PredatorPlatform`、`JsonSettingsStore`、`QuickAccessModeKeySource`、`FanGuardClient` 与 `MainViewModel`，并依据 `STORE_DISTRIBUTION` 条件编译符号区分分发渠道：
+  - **GitHub 版：** 装配 `GitHubApplicationUpdateService`、`RegistryStartupRegistration`（`HKCU\...\Run\PredatorLite`）并开启受保护目录校验后的冲突服务管理入口。
+  - **Microsoft Store 版：** 编译期移除更新检查服务与冲突服务管理，改用 `PackagedStartupRegistration`（`PredatorLiteStartup` StartupTask）。
+- **`MainViewModel`：** 基于 `CommunityToolkit.Mvvm` 的共享 `ObservableObject`，供惰性创建的五个页面（主页、散热、灯光、监控、设置）共用。所有 UI 命令必须经由 `MainViewModel -> IPredatorPlatform -> PredatorPlatform` 流转，严禁将硬件协议代码放入 `Core` 或 XAML/code-behind。
+
+## 并发控制与串行化闸门
+
+硬件接口对并发写入高度敏感，项目通过多层显式闸门确保命令顺序与状态一致性：
+
+- **`MainViewModel._hardwareGate`：** 串行化所有用户发起的硬件控制工作流，避免连续点击导致多个硬件操作同时并发下发。
+- **`PredatorPlatform._operationGate`：** 平台层 `SemaphoreSlim(1, 1)`，进一步串行化运行模式、风扇与 GPU MUX 的 AcerService/WMI 写入；同时使用 `_probeGate` 串行化能力探测。并非每一个平台 setter 都使用 `_operationGate`，新增或修改任何硬件 setter 时都必须显式评估并发边界。
+- **`AcerServiceClient` 命令闸门：** 串行化持久 TCP 套接字（`127.0.0.1:46933`）上的帧写入、主动推送事件排空与响应匹配。
+- **不可变风扇曲线快照：** 自定义风扇运行期始终读取最后一次通过校验的不可变曲线副本；用户在界面拖动滑块只修改草稿，只有重新通过校验并应用后才会原子切换运行期目标。
+
+## 两阶段启动与睡眠唤醒
+
+为兼顾快速呈现与硬件安全校验，启动被明确拆分为**关键启动阶段（Critical）**与**延迟初始化阶段（Deferred）**：
+
+<Steps>
+
+1. **单实例校验与 WinUI 初始化**
+   在进入 XAML 前完成单实例检查；主实例初始化 `DispatcherQueueSynchronizationContext` 并加载编译后的语言资源字典。
+
+2. **窗口创建与惰性视觉排程**
+   隐藏启动（`--background` 或 Store `StartupTask`）仅创建轻量窗口与托盘，**绝不构造 `MainShell` 或任何子页面**。可见启动进入主页首个渲染帧（`shell-ready`）后，再将 Mica/Acrylic、托盘、窗口图标、PredatorSense 专用键监听及主页下部显卡/显示编译模板排队到下一 Dispatcher 帧；其余子页面均在首次导航时按需创建。
+
+3. **关键阶段并发加载与模式恢复**
+   并发启动源生成 JSON 设置加载与只读平台启动探测，读取设备身份/BIOS、当前供电状态、`AASSvc` 运行模式及 WMI 回退。若控制后端仍在启动中，则在可取消的 **10 秒**截止时间内只读重试。后端可用后，仅恢复上次保存的非节能运行模式（或在电池自动节能开启且使用电池时切换为 Eco）；若刚读取的硬件状态已匹配，仅同步 Windows 电源叠加层而不发送 Acer 写入。
+
+4. **延迟初始化阶段**
+   关键路径就绪（`critical-ready`）后，异步执行完整后端能力探测（含 `SUPPORT_*`、灯光拓扑、可选 `device: 4` 标志灯与 WMI 类探测）、首份遥测快照、可选的 Quick Access 物理 Mode 键监听、只读 Acer 服务清单，并启动定时轮询。
+
+5. **睡眠唤醒监听与按需扩展遥测**
+   主窗口 HWND 即使最小化至托盘仍保持 `PBT_APMRESUMEAUTOMATIC` 注册；唤醒事件会合并去重并由下一份新鲜遥测快照消费一次，复用相同的串行化、读前校验运行模式恢复路径。遥测优先使用普通用户 `ASMSvc`（`127.0.0.1:46753`）；`LibreHardwareMonitorLib` 仅在监控页、OSD 或启用自定义曲线需要 GPU 功耗/显存/内存时按需创建，并始终禁用 CPU 后端。
+
+</Steps>
+
+<Aside type="note" title="最小化恢复边界">
+  启动与睡眠唤醒**只允许恢复运行模式**。风扇模式/曲线、RGB 灯光、显卡路由、80% 充电上限与设备开关永不在启动或唤醒时自动重放。
+</Aside>
+
+## 源生成 `System.Text.Json` 与本地持久化
+
+PredatorLite 在所有序列化边界均采用编译期源生成的 `System.Text.Json` 元数据（避免运行时反射序列化），覆盖以下上下文：
+
+- `PredatorLite.Core`（设置模型与持久化）
+- `PredatorLite.App` 诊断导出与 GitHub 更新元数据
+- `PredatorLite.Platform.Windows`（AcerService、Acer Care Center 与 Quick Access 集成）
+- `PredatorLite.ElevatedHelper`（`service-backup.json` 备份与校验）
+
+修改任意可序列化模型时，必须同步更新对应的 `JsonSerializerContext`。
+
+- **设置持久化：** 写入 `%LocalAppData%\PredatorLite\settings.json` 时先写临时文件再原子替换，自动保留上一份有效配置为 `.bak`，遇到损坏 JSON 时移至旁路。`LastAcMode` 独立保留最后一次成功选择的非节能运行模式，兼容 Schema v1。
+- **日志与诊断：** 日志使用单一后台缓冲写入器完成目录创建、7 天滚动清理与路径脱敏（替换为 `%USERPROFILE%`），退出时排空队列；诊断 ZIP 汇总身份、能力、一份遥测快照、服务状态、设置与最多 3 份脱敏日志，绝不包含运行时密钥。
+
+## ReadyToRun 与 Native AOT 现状
+
+- **生产发布模式（Balanced ReadyToRun）：** GitHub 发布版采用框架依赖、非打包、仅 x64 的平衡型 ReadyToRun 布局——启动关键程序集预编译为 R2R，延迟加载的硬件监控依赖与未使用的 Windows AI/ML/Widgets 投影保持 IL，在启动速度与包体体积间取得实测平衡。
+- **Native AOT 现状（仅审计候选）：** Native AOT 属于自包含 .NET 裁剪模式，**当前并非生产发布模式**。`build/aot-audit.ps1` 审计明确记录了两类阻塞项：`LibreHardwareMonitorLib`、`System.Management` 及传递依赖 `HidSharp` 产生裁剪/AOT 诊断（包含运行期必抛异常的 ILC 方法），叠加 Windows App SDK 非打包 Native AOT 的 PRI/XBF 发布缺陷。项目政策明确禁止通过抑制诊断强行推进 Native AOT。
+
+完整的基准实测数据与程序集划分详见[性能与启动基准](../performance/)，仓库原始设计文档见 [`docs/architecture.md`](https://github.com/XYZ1024-alt/PredatorLite/blob/main/docs/architecture.md)。
+
+<CardGrid>
+  <LinkCard
+    title="构建、测试与发布"
+    description="查看本地构建命令、CI 流水线、多通道发布与 Microsoft Store 打包流程。"
+    href="/PredatorLite/zh-cn/development/building-and-testing/"
+  />
+  <LinkCard
+    title="性能与启动基准"
+    description="了解固定基准机策略、启动里程碑测量与平衡型 ReadyToRun 实测数据。"
+    href="/PredatorLite/zh-cn/development/performance/"
+  />
+</CardGrid>

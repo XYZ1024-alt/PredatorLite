@@ -1,0 +1,201 @@
+---
+title: 构建、测试与发布
+description: PredatorLite 开发环境要求、本地构建/测试/格式化/审计命令、UI 自动化与手动 QA、ReadyToRun 与 IL 发布、多通道 Release 及 Microsoft Store Stable MSIX 打包流程。
+---
+
+import { Aside, CardGrid, LinkCard, Steps, TabItem, Tabs } from '@astrojs/starlight/components';
+
+本页汇总从源码构建、自动化校验、UI/手动测试到 GitHub 多通道发布与 Microsoft Store Stable MSIX 提交流程的权威命令与质量门禁。
+
+## 环境要求
+
+- **操作系统：** 原生 x64 **Windows 11 24H2（build 26100+）**（不支持 ARM64 或 x86）
+- **.NET SDK：** [`global.json`](https://github.com/XYZ1024-alt/PredatorLite/blob/main/global.json) 固定的 **`.NET SDK 10.0.302`**（`rollForward: latestPatch`）
+- **本地运行库：** **.NET 10 Runtime x64** 与 **Windows App Runtime 2.3 x64**（Windows App SDK `2.3.1`）
+- **可选打包工具：** 构建 GitHub 安装程序需要 **Inno Setup 6**（CI 固定校验 `6.7.3`）；构建 Microsoft Store 包需要 **Visual Studio MSIX Packaging Tools / WAP 目标**
+
+## 核心构建、校验与运行命令
+
+所有命令均在仓库根目录的 PowerShell 中执行。项目默认启用最新推荐 .NET 分析器、构建期代码风格强制检查（`EnforceCodeStyleInBuild=true`）、警告视为错误（`TreatWarningsAsErrors=true`）以及全量传递依赖漏洞审计（`NU1901`–`NU1904` 均阻断构建）。
+
+| 操作 | PowerShell 命令 |
+| --- | --- |
+| 还原依赖 | `dotnet restore PredatorLite.slnx` |
+| 依赖漏洞审计 | `dotnet package list --project PredatorLite.slnx --vulnerable --include-transitive --no-restore` |
+| Release 构建 | `dotnet build PredatorLite.slnx -c Release --no-restore` |
+| 校验代码格式 | `$env:Configuration = "Release"; dotnet format PredatorLite.slnx --verify-no-changes --no-restore` |
+| 运行单元测试 | `dotnet test PredatorLite.slnx -c Release --no-build` |
+| 微基准烟雾测试 | `dotnet run --project benchmarks\PredatorLite.Benchmarks\PredatorLite.Benchmarks.csproj -c Release --no-build -- --job Dry --filter "*"` |
+| 启动本地界面（普通用户） | `dotnet run --project src\PredatorLite.App\PredatorLite.App.csproj` |
+| 校验发布版本策略 | `.\build\test-release-version.ps1` |
+| 审计 Native AOT | `.\build\aot-audit.ps1` |
+
+提交代码前建议完整运行与 `.github/workflows/build.yml` 一致的本地校验序列：
+
+```powershell
+dotnet restore PredatorLite.slnx
+dotnet package list --project PredatorLite.slnx --vulnerable --include-transitive --no-restore
+dotnet build PredatorLite.slnx -c Release --no-restore
+$env:Configuration = "Release"
+dotnet format PredatorLite.slnx --verify-no-changes --no-restore
+dotnet test PredatorLite.slnx -c Release --no-build
+dotnet run --project benchmarks\PredatorLite.Benchmarks\PredatorLite.Benchmarks.csproj -c Release --no-build -- --job Dry --filter "*"
+```
+
+<Aside type="note" title="公开 CI 工作流策略">
+  `.github/workflows/build.yml` 在每次执行中运行版本策略测试、依赖还原与审计、Release 构建、格式校验、单元测试、BenchmarkDotNet `Dry` 烟雾及 IL 与 ReadyToRun 两种发布布局验证；推送至 `main` 或手动触发时会额外验证 `rc.1` 安装程序构建（PR 跳过 Inno Setup），但**公开 `build` 工作流绝不上传可下载的分发产物**。
+</Aside>
+
+## UI 自动化与手动测试核查
+
+`tests/PredatorLite.Tests` 覆盖 `Core`、`Platform.Windows`、`FanGuard` 与 `ElevatedHelper`，但**有意不引用 WinUI `App` 项目**。因此涉及界面、ViewModel 或 XAML 的变更，除通过 XAML 编译外，必须运行 UI 自动化脚本与适用的手动测试并附截图：
+
+```powershell
+# 启动普通用户主程序后，针对 GitHub 非打包版运行非写入导航与无障碍检查
+.\build\ui-tests.ps1 -AppPid <PID>
+
+# 针对已安装的 Microsoft Store 或侧载 MSIX 包运行检查
+.\build\ui-tests.ps1 -AppPid <PID> -DistributionChannel Store
+```
+
+完整手动 QA 清单位于 [`docs/manual-testing.md`](https://github.com/XYZ1024-alt/PredatorLite/blob/main/docs/manual-testing.md)，核心核查维度包括：
+
+- **窗口与交互：** `600x840` DIP 初始尺寸与指针所在显示器右下角停靠（`12 DIP` 边距）、`560x640` 至 `640x900` DIP 缩放约束、`100%`/`125%`/`150%` 缩放与双屏混合 DPI、深/浅/高对比度主题、中英文实时切换、托盘隐藏、单实例并发重定向与无最大化/Snap Layout 按钮。
+- **页面与只读遥测：** 主页四模式单选卡（无手动 Eco 磁贴）、散热曲线行内校验与锁定 `95 °C / 100%` 端点、四区静态与动态主色灯光预览、HVCI 启用下的普通用户遥测与 `ASMSvc` 断线重连恢复、连续 3 次刷新失败的陈旧数据标记。
+- **启动/唤醒与硬件安全：** 启动与睡眠唤醒仅恢复运行模式（已匹配记录 `already-active` 且不发送 Acer 写入）、隐藏启动延迟构造 `MainShell`、FanGuard 在终止主程序后 5 秒内恢复自动风扇、GPU 路由重启确认。
+- **安装与受保护目录校验：** 受保护 `%ProgramFiles%\PredatorLite` 安装目录验收、便携版用户可写目录主动拒绝调用 `ElevatedHelper`、`Beta < RC < Stable` 原地升级及干净卸载。
+
+<Aside type="caution" title="普通用户运行与实机写入责任">
+  运行应用与 UI 检查时务必使用普通用户权限，不要提权运行主程序。硬件写入可在任意支持后端探测的设备上触发，但在未列入参考目录的机型/BIOS 上执行硬件写入测试时，测试负责人须在目标实机上自行核验结果。
+</Aside>
+
+## 发布布局：ReadyToRun 与 IL 对比
+
+`build/publish.ps1` 会分别发布 `App`、`FanGuard` 与 `ElevatedHelper` 三个项目并按文件归属合并，生成免安装、框架依赖的 `win-x64` 目录：
+
+```powershell
+# 生产默认：平衡型 ReadyToRun 布局（输出至 publish\win-x64，体积预算 80 MiB）
+.\build\publish.ps1
+
+# 对照验证：全量 IL 布局（输出至 publish\win-x64-il，体积预算 65 MiB）
+.\build\publish.ps1 -OutputPath publish\win-x64-il -ReadyToRun:$false
+```
+
+发布脚本会强制执行以下门禁，任何违例直接中止构建：
+
+- 拒绝 `.pdb` / `.xaml` 开发文件、ARM/x86 架构子目录、非 AMD64 原生 PE 与要求 32 位执行的托管程序集。
+- 拒绝已移除的 TraceEvent/DI/Logging 依赖残留以及框架依赖布局中不应随包携带的本地 Windows ML 原生库（`DirectML.dll`、`onnxruntime.dll`、`Microsoft.Windows.AI.MachineLearning.dll`）。
+- 校验三个可执行项目的 `.runtimeconfig.json` 确认为框架依赖，且不包含 `coreclr.dll` / `hostfxr.dll`。
+- 校验 9 个启动关键程序集具备 R2R 托管原生头（`-ReadyToRun:$true` 时），同时校验 19 个延迟与未用投影程序集保持 IL；分别执行 **80 MiB（R2R）** 与 **65 MiB（IL）** 体积预算。
+
+## 多通道发布打包、签名门禁与 GitHub Release
+
+[`Directory.Build.props`](https://github.com/XYZ1024-alt/PredatorLite/blob/main/Directory.Build.props) 维护三段基础版本（当前为 `1.3.0`）。发布脚本按通道派生 `1.3.0-beta.<N>`、`1.3.0-rc.<N>` 或 `1.3.0`，并保证四段数字文件版本号严格满足 `Beta < RC < Stable` 以支持 Inno Setup 平滑原地升级。
+
+<Tabs>
+<TabItem label="本地打包与签名门禁">
+
+### 生成匹配四件套发布资产
+
+```powershell
+# Stable 正式版
+.\build\prepare-release.ps1 -Version 1.3.0 -Channel Stable
+
+# RC 候选版（Iteration 范围 1–9999）
+.\build\prepare-release.ps1 -Version 1.3.0 -Channel RC -Iteration 1
+
+# Beta 内部测试版（Iteration 范围 1–9999）
+.\build\prepare-release.ps1 -Version 1.3.0 -Channel Beta -Iteration 1
+```
+
+每次运行会在 `publish\release` 生成且仅生成 4 个匹配文件（以 `1.3.0-rc.1` 为例）：
+
+- `PredatorLite-1.3.0-rc.1-win-x64-portable.zip` 与 `.sha256`
+- `PredatorLite-Setup-1.3.0-rc.1-win-x64.exe` 与 `.sha256`
+
+### 本地未签名安装测试包
+
+```powershell
+.\build\build-installer.ps1 -SkipSigning
+```
+
+产物输出至被 Git 忽略的 `artifacts\installer\unsigned\PredatorLite-Setup-1.3.0-win-x64-unsigned.exe`，不读写 `publish`。该产物**仅用于本地测试**，严禁作为正式资产对外分发。
+
+### 签名集成测试与可选 Authenticode 构建
+
+发布前在本地运行 `.\build\test-installer-signing.ps1`（或在 Actions 手动运行 `.github/workflows/installer-signing-gates.yml`）。该测试会验证拒绝 Debug 签名与私有自签根、失败回滚清理、8 个自有 EXE/DLL + Setup + 卸载程序的 SHA-256 与 RFC 3161 时间戳签名及安装卸载完整闭环，并在结束后清理所有临时证书与产物。
+
+如配置了由公共信任 CA 签发（根位于 `LocalMachine\AuthRoot`）、具备 Code Signing EKU 且带私钥的证书（导入 `CurrentUser\My`），可执行证书签名安装构建：
+
+```powershell
+$env:PREDATORLITE_SIGNING_THUMBPRINT = "<certificate SHA-1 thumbprint>"
+.\build\build-installer.ps1
+```
+
+签名流程在独立 `artifacts` 目录内完成全部签署与 SignTool 校验，不修改 `publish\win-x64`，全部通过后再原子提升至 `publish\installer`，第三方 DLL 始终保留原发布者签名。
+
+</TabItem>
+<TabItem label="GitHub Release 工作流">
+
+[`.github/workflows/release.yml`](https://github.com/XYZ1024-alt/PredatorLite/blob/main/.github/workflows/release.yml) **仅支持在 GitHub Actions 手动触发（`workflow_dispatch`）**，通过 `channel`、`iteration` 与 `confirm_public` 三个输入实施防误发布保护，且**永不覆盖已存在的完整版本标签**（Stable 应从 `main` 触发）：
+
+| 通道 (`channel`) | `iteration` 要求 | `confirm_public` | 发布结果与可见性 |
+| --- | --- | --- | --- |
+| `beta` | 必填（`1–9999`） | 必须为 `false` | 创建内部 **Draft Pre-release**，仅仓库具有 push 权限的成员可见 |
+| `rc` | 必填（`1–9999`） | 必须为 `true` | 创建公开 **GitHub Pre-release** |
+| `stable` | 必须留空 | 必须为 `true` | 创建正式公开 **GitHub Release**，并从同一源码提交额外构建验证 Microsoft Store `.msixupload` Actions artifact（保留 30 天） |
+
+<Aside type="tip" title="Beta 内测分发注意事项">
+  如果 Beta 测试人员不应获得公开仓库的 push 权限，请勿使用公开仓库的 Draft Release 或 Actions artifact 分发，而应通过独立的私有仓库或私有存储传递内测资产。
+</Aside>
+
+工作流会自动执行版本策略测试、标签查重、校验固定哈希的 Inno Setup `6.7.3`、完整 CI 校验、`prepare-release.ps1` 资产与 `.sha256` 核验、按 Conventional Commit 分组生成同通道变更日志，随后创建对应通道的 Release。
+
+</TabItem>
+</Tabs>
+
+## Microsoft Store Stable MSIX 流程
+
+Microsoft Store（产品 ID `9PBFRHTRXL2Q`，包标识 `XYZ1024.PredatorLite`，发布者 `CN=AD743FEC-8EA7-47AF-A7E4-DB022A7071DA`）**仅分发 Stable 正式版**，绝不提交 Beta 或 RC。同一 Stable 版本的 GitHub 资产与 Store 候选包必须源自同一次 `release.yml` 运行与同一源码提交。
+
+<Steps>
+
+1. **本地或工作流构建并校验 `.msixupload`**
+   需要安装 Visual Studio MSIX Packaging Tools / WAP 目标：
+
+   ```powershell
+   .\build\build-store-package.ps1 -Configuration Release -Version 1.3.0 -Mode StoreUpload
+   .\build\test-store-package.ps1 `
+     -PackagePath publish\store\PredatorLite-Store-1.3.0-win-x64.msixupload `
+     -ExpectedVersion 1.3.0.0
+   ```
+
+   校验脚本会确认输出为单一 x64 `.msixupload`（不含 ARM/x86、符号或证书私钥），包含自带 .NET 10 运行时的 `PredatorLite.exe` 与 `PredatorLite.FanGuard.exe`、全部 PRI/XBF 资源、`runFullTrust` 与 `PredatorLiteStartup`，并且**完全不含 `PredatorLite.ElevatedHelper.*`、`allowElevation` 或提权辅助扩展**。
+
+2. **可选：在干净虚拟机上进行 Sideload 验收**
+   使用主题与清单发布者匹配的一次性测试证书运行 `-Mode Sideload`，通过 `artifacts\store` 下生成的 `_Test` 目录与依赖安装器在无预装 .NET/WinAppSDK 的干净 Windows 11 24H2 x64 虚拟机上验证安装、自启与单实例互斥；测完立即移除测试证书与包。
+
+3. **在 Partner Center 手动提交认证**
+   从 `stable` 发布工作流下载 `PredatorLite-Store-<version>-win-x64` artifact，核对 `.msixupload` 与 `.sha256` 一致后，在 Partner Center（`9PBFRHTRXL2Q`）手动创建提交并上传包，按 [`docs/store-submission.md`](https://github.com/XYZ1024-alt/PredatorLite/blob/main/docs/store-submission.md) 核对中英文列表、截图、隐私链接与认证说明。
+
+4. **处理认证周期与驳回规则**
+   Microsoft Store 认证最长可能需要 3 个工作日，无需与 GitHub Stable Release 在同一分钟公开。若认证驳回且需要修改包内容，必须修复仓库代码/元数据后**递增 `Directory.Build.props` 版本号**并重新运行 `stable` 工作流，切勿用不同提交复用被拒版本号。
+
+</Steps>
+
+<Aside type="caution" title="Git 提交清洁边界">
+  严禁向仓库提交任何生成的 `bin/`、`obj/`、`publish/`、`artifacts/`、`BenchmarkDotNet.Artifacts/`、`TestResults/`、`coverage/`、界面截图捕获、日志、转储、追踪、安装包、本机设置、环境文件、诊断压缩包或代码签名密钥/证书材料。
+</Aside>
+
+<CardGrid>
+  <LinkCard
+    title="性能与启动基准"
+    description="查看基准测量脚本、回归阈值、ReadyToRun 程序集划分与 AOT 审计。"
+    href="/PredatorLite/zh-cn/development/performance/"
+  />
+  <LinkCard
+    title="参与贡献与硬件 Profile 提案"
+    description="了解代码规范、双语资源约定与提交 Pull Request 的完整核查要求。"
+    href="/PredatorLite/zh-cn/development/contributing/"
+  />
+</CardGrid>

@@ -1,0 +1,40 @@
+---
+interface FeatureItem {
+  index: string;
+  title: string;
+  description: string;
+}
+
+interface Props {
+  eyebrow?: string;
+  heading: string;
+  lead?: string;
+  items: FeatureItem[];
+}
+
+const { eyebrow, heading, lead, items } = Astro.props;
+const desktopCols = items.length % 3 === 0 ? '3' : '2';
+---
+
+<section class="not-content pl-feature-matrix">
+  <div class="pl-section-header">
+    {eyebrow && (
+      <p class="pl-eyebrow">
+        <span class="pl-eyebrow-dot" aria-hidden="true"></span>
+        <span>{eyebrow}</span>
+      </p>
+    )}
+    <h2 class="pl-section-heading">{heading}</h2>
+    {lead && <p class="pl-section-lead">{lead}</p>}
+  </div>
+
+  <div class="pl-matrix-grid" data-cols={desktopCols}>
+    {items.map((item) => (
+      <article class="pl-matrix-cell">
+        <span class="pl-matrix-index">{item.index}</span>
+        <h3 class="pl-matrix-title">{item.title}</h3>
+        <p class="pl-matrix-desc">{item.description}</p>
+      </article>
+    ))}
+  </div>
+</section>

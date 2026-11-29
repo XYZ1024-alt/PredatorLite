@@ -1,0 +1,74 @@
+---
+title: 兼容性与设备支持
+description: 了解 PredatorLite 基于实时后端能力探测的写入授权机制、已验证参考 Profile（Predator PHN16-71 BIOS V1.20）、通用 Profile 行为与只读降级。
+---
+
+import { Aside, Badge, Card, CardGrid } from '@astrojs/starlight/components';
+
+PredatorLite 采用**按控制项执行实时后端能力探测（Live Backend Capability Probe）**的写入授权机制：是否允许向某项硬件写入，取决于当前设备上对应后端接口的实际探测结果，而**不是**仅靠机身型号字符串或“Predator”营销名称放行。
+
+## 实时后端能力探测如何工作
+
+启动时与延迟初始化阶段，PredatorLite 会分别探测本机各条控制通道：
+
+| 控制领域 | 探测通道与回退策略 | 探测失败时的表现 |
+| --- | --- | --- |
+| **运行模式** | 优先 `AASSvc`（`127.0.0.1:46933` `OPERATING_MODE`），回退至 `AcerGamingFunction` WMI | 运行模式磁贴保持禁用，不发送任何写入 |
+| **风扇控制** | 优先 `AASSvc`（`FAN_CONTROL` / `SUPPORT_FAN_CONTROL`），回退至 Acer WMI；`全速` / `自定义` 另需激活 `FanGuard` 租约 | 风扇模式与曲线应用按钮保持禁用 |
+| **显卡连接方式（MUX）** | **仅限** `AASSvc`（`GPU_MODE` / `SUPPORT_GPU_MODE_CAPABILITY` 位掩码） | 显卡模式开关保持禁用，绝不绕过服务或禁用 Windows 显示适配器 |
+| **80% 充电上限** | 优先 `BatteryControl` WMI，不可用或被 ACL 拒绝时自动回退至普通用户 `AcerCCAgentSvis`（`wss://localhost:4343/` `BatteryHealthy`） | 电池充电上限开关保持禁用 |
+| **键盘与机身标志灯** | **仅限** `AASSvc`（`LIGHTING`、`SUPPORT_KEYBOARD_INFO`、`GET_CONNECTED_DEVICE`）与 `AcerLightingService`；机身标志灯额外探测 `device: 4` | 灯光不可探测时页面呈**只读**；仅缺少 `device: 4` 时禁用**机身标志灯**开关，键盘灯光仍可独立应用 |
+| **屏幕刷新率与 LCD 响应加速** | Windows 显示 API 枚举活动显示器刷新率；`LCD 响应加速` 探测 `AASSvc`（`LCD_OVERDRIVE` / `SUPPORT_LCD_OVERDRIVE`）或 WMI | 无可用刷新率列表时禁用显示控制；不支持响应加速时仅应用刷新率 |
+
+<Aside type="note" title="单控制项隔离">
+  某一项后端不可用（例如系统未安装或未运行 `AcerLightingService`，或未运行 `AcerQAAgentSvis`）不会拖垮其他已探测成功的控件。每项控件都按自己的探测结果与回读条件独立启用或保持不可用。
+</Aside>
+
+## 参考 Profile 与通用 Profile
+
+PredatorLite 在平台层维护硬件目标 Profile 目录（`HardwareTargetProfileCatalog`），将设备清晰划分为两类：
+
+<CardGrid>
+  <Card title="已完整物理验证的参考 Profile" icon="approve-check">
+    <Badge text="acer-predator-phn16-71-v1.20" variant="success" />
+
+    - **制造商别名**：`Acer`、`Acer Incorporated`
+    - **设备型号**：`Predator PHN16-71`
+    - **BIOS 版本**：`V1.20`
+    - **验证环境**：Windows 11 24H2（build 26100+）x64
+    - **说明**：拥有完整的协议观察证据、值映射、回读校验、故障恢复与真机手动测试记录。
+  </Card>
+  <Card title="其他 Acer Predator 机型与 BIOS 版本" icon="laptop">
+    <Badge text="acer-generic-unverified" variant="note" />
+
+    - **适用范围**：除上述精确匹配外的其余设备身份均自动解析为通用 Profile。
+    - **控制面与安全边界**：沿用同一套控制界面、`AASSvc`（PredatorSense / NitroSense 5.x）`PacketId = 0` HS256 JWT 质询认证与可选 AES 传输、动态能力探测、状态回读以及 `FanGuard` 安全机制。
+    - **注意事项**：不同机型或 BIOS 版本的 Acer 服务实现可能存在细微差异，部分控制项在未经物理验证的硬件上可能表现不同或保持不可用。
+  </Card>
+</CardGrid>
+
+### 动态适配常见跨机型差异
+
+通用 Profile 结合实时探测自动适配了多项 PredatorSense 5.x 跨机型差异，而不再硬编码 `PHN16-71` 的假设：
+
+1. **PredatorSense 5.1+ 质询认证与 AES 配置**：按注册表 `HKLM\SOFTWARE\OEM\AcerAgentService`（优先）与旧版 `HKCU\Software\Acer\XSense\AESkey` 决定是否加密，并自动处理 `AASSvc` 返回 `result = 5` 时的单连接 `Request_Challenge` / `Challenge` 握手；若服务端实际使用明文，可在单次会话内自动回退明文。
+2. **可选机身标志灯（`device: 4`）门控**：通过 `PacketId = 20`（`{"Function":"LIGHTING","Parameter":{"device":4}}`）与 `GET_CONNECTED_DEVICE` 探测设备是否具备机身标志灯。没有标志灯的机型会关闭**机身标志灯**选项，仅写入键盘灯效，不会因此导致整个灯光设置失败。
+3. **键盘灯效拓扑检测**：通过 `SUPPORT_KEYBOARD_INFO` 与 `GET_CONNECTED_DEVICE` 识别单区、3 区、4 区 RGB 或单键 USB HID 键盘拓扑并记录在诊断信息中。
+4. **显卡连接方式位掩码（`SUPPORT_GPU_MODE_CAPABILITY`）**：**独显直连**始终使用线值 `1`；**混合显卡**根据硬件上报的位掩码自动选择 `2`（Advanced Optimus / 自动选择，位 2 置位时优先）或 `0`（传统 Optimus，不含位 2 时使用），并按精确线值执行回读验证。
+5. **WMI 权限受限时的普通用户回退**：在现代 Acer DCH 驱动与 Windows 11 下，`root\WMI` 往往对 `asInvoker` 普通用户返回 `AccessDenied`（`0x80041003`）。此时 PredatorLite 绝不弹 UAC 提权，而是将 **80% 充电上限**自动回退至普通用户 `AcerCCAgentSvis`（`wss://localhost:4343/`），将键盘背光超时回退至 `AASSvc`（`BACKLIGHT_30S`），并将主遥测交由 `ASMSvc`（`127.0.0.1:46753`）处理。
+
+## 无可用 Acer 后端时的只读降级
+
+当你的机器上完全没有可响应的 Acer 控制后端（例如 `AASSvc` 未安装或未启动、Acer WMI 不可访问，且 `AcerCCAgentSvis` 也不可用）时，例如在非 Acer PC 或尚未安装 Acer 官方服务的环境中运行 PredatorLite：
+
+- **界面状态提示**：主窗口顶部会显示信息栏，提示“未检测到受支持的 Acer 控制后端，硬件控制保持只读。”（`ControlBackendUnavailable`）。
+- **控制项行为**：所有需要 Acer 后端的硬件写入控件保持禁用或只读，启动恢复不会向固件发送任何写入。
+- **仍可使用的功能**：
+  - 界面浏览、中英文切换与应用偏好设置；
+  - Windows 级显示刷新率查询、处理器计数器与受限 GPU/内存只读监控；
+  - **设置**页中的 Acer 服务状态清单查看、本地日志目录访问与脱敏诊断包（ZIP）导出。
+- **后端延迟就绪重试**：若开机初期 Acer 服务仍在启动中，关键启动阶段会对控制后端执行最长 **10 秒**的可取消指数退避只读重试；若直到延迟探测阶段才首次发现后端可用，PredatorLite 会最多执行一次待处理的启动运行模式恢复。
+
+<Aside type="tip" title="遇到兼容异常或想提交新参考 Profile？">
+  如果在未经物理验证的机型上发现控件不可用或行为异常，请在**设置**页点击**导出诊断包**，检查并确认脱敏内容后，连同设备型号与 BIOS 版本一起提交至 [GitHub Issues](https://github.com/XYZ1024-alt/PredatorLite/issues)。若你希望为自己的机型补充正式的参考 Profile 验证证据，请参阅[参与贡献与硬件 Profile 提案](../../development/contributing/)与[硬件安全边界](../../safety/hardware-safety/)。
+</Aside>

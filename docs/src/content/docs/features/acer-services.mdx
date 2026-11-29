@@ -1,0 +1,88 @@
+---
+title: Acer Services & Conflict Management
+description: Required and optional Acer runtime services used by PredatorLite, why vendor drivers are never bundled, and the narrow ElevatedHelper disable/restore allowlist and backup rules.
+---
+
+import { Aside, Badge, Steps } from '@astrojs/starlight/components';
+
+PredatorLite is an independently implemented interoperability utility: it talks to Acer's already-installed local services and ACPI/WMI bridge rather than replacing them.
+
+## Why PredatorLite Does Not Bundle Acer Drivers or Services
+
+- **Zero vendor redistribution:** PredatorLite never bundles, installs, patches, or redistributes Acer executables, kernel drivers, firmware, BIOS tools, or PredatorSense assets.
+- **No silent service mutations:** PredatorLite never starts, stops, installs, or disables Windows services during launch.
+- **Graceful capability degradation:** If an installed Acer component is missing or stopped, PredatorLite treats it as a capability failure and keeps only the affected controls unavailable or read-only.
+
+## Acer Runtime Components
+
+You can inspect live service states and Windows start modes at any time under **Settings → Acer services**:
+
+| Component | Endpoint / Role | Requirement |
+| --- | --- | --- |
+| `AASSvc` | Acer Agent Service (`127.0.0.1:46933`); handles operating modes, fan control, GPU routing, lighting, and device switches on PredatorSense/NitroSense 5.x (including `PacketId = 0` HS256 JWT challenge auth and optional registry AES) | <Badge text="Required" variant="danger" /> for AcerService controls |
+| `AcerLightingService` | Routes keyboard and optional chassis logo lighting commands | <Badge text="Required" variant="danger" /> for lighting controls |
+| `ASMSvc` | Acer System Monitor (`127.0.0.1:46753`); ordinary-user CPU/GPU temperature, clock, load, memory, and fan RPM telemetry | <Badge text="Recommended" variant="tip" /> for full telemetry |
+| `AcerCCAgentSvis` | Acer Care Center (`wss://localhost:4343/`); ordinary-user fallback for **80% battery charge limit** (`BatteryHealthy` with `Get` read-back) and EC charge-cap maintenance | <Badge text="Required" variant="caution" /> for charge limit when WMI is denied/absent (never disabled) |
+| `AcerApplicationBaseDriver_Device` | Acer ACPI/WMI bridge driver used by installed Acer services and WMI fallbacks | <Badge text="Required" variant="caution" /> for Acer WMI functionality |
+| `AcerQAAgentSvis` | Quick Access (`wss://localhost:5141/`); notifications for the physical performance **Mode key** | <Badge text="Optional" variant="note" /> (UI, `Ctrl+Alt+F12`, and PredatorSense key do not need it) |
+| `AcerServiceSvc` | Vendor cloud/inventory service (`127.0.0.1:15152` on 5.x stacks); tracked in service inventory for compatibility | <Badge text="Tracked" variant="note" /> (never disabled) |
+
+### Behavior When Components Are Missing or Denied
+
+- **`AASSvc` (`46933`) unavailable:** Service-only controls such as lighting and GPU MUX routing remain unavailable. Operating modes and fan control can fall back only if `AcerGamingFunction` WMI is accessible.
+- **`root\WMI` denied (`AccessDenied` under `asInvoker`):** The **80% battery charge limit** falls back automatically to `AcerCCAgentSvis` (`wss://localhost:4343/`), and keyboard backlight timeout falls back to `AASSvc` (`BACKLIGHT_30S`). Controls with no reachable backend stay unavailable.
+- **`ASMSvc` (`46753`) unavailable:** Windows CPU counters and on-demand restricted `LibreHardwareMonitorLib` (GPU/memory only) supply partial telemetry; Acer-only metrics such as fan RPM remain unavailable.
+- **`AcerQAAgentSvis` (`5141`) unavailable:** The physical performance Mode key does not cycle modes, while UI selection and `Ctrl+Alt+F12` continue working normally.
+
+## Explicit Conflict Management (`ElevatedHelper`)
+
+On **GitHub builds installed in a system-protected folder** (such as `%ProgramFiles%\PredatorLite`), **Settings → Acer services** offers explicit **Disable conflicts** and **Restore services** actions powered by `PredatorLite.ElevatedHelper.exe`.
+
+<Aside type="note" title="Availability Restrictions">
+
+- **Microsoft Store builds:** `PredatorLite.ElevatedHelper.exe` is completely omitted, and **Disable conflicts** / **Restore services** are hidden from Settings.
+- **Portable ZIP builds:** `ProtectedApplicationPathValidator` intentionally refuses to launch `ElevatedHelper` from user-writable locations (`UserProfile`, `LocalAppData`, `ProgramData`, `Temp`, or reparse points) so an unprivileged process cannot substitute an elevated binary. Install via the GitHub Inno Setup installer if you want conflict management.
+
+</Aside>
+
+### Strict Command & Allowlist Boundaries
+
+`PredatorLite.ElevatedHelper.exe` has **zero hardware-protocol dependency**—it cannot talk to AcerService, WMI, or the EC. It accepts **only** two commands (`disable` or `restore`) and enforces a split compile-time allowlist:
+
+| Operation | Exact Allowed Targets |
+| --- | --- |
+| **`disable`** | Services `AcerDIAgentSvis`, `AcerDeviceEnablingServiceV2`, `PredatorService` (legacy), plus the fixed scheduled task `\PredatorSenseLauncher`. |
+| **`restore`** | The three services above **plus** legacy `AcerCCAgentSvis` entries (and `\PredatorSenseLauncher` if previously enabled), so backups saved by earlier PredatorLite releases remain valid and restorable. |
+
+`AcerCCAgentSvis` is **never** targeted by `disable` because it provides the ordinary-user Care Center battery-limit channel (`wss://localhost:4343/`).
+
+### Backup & Path Validation Rules
+
+Before modifying any service or scheduled task, `ElevatedHelper` captures and validates state under one fixed path:
+
+- **Fixed backup path:** `%ProgramData%\PredatorLite\service-backup.json` (any other path or filename is rejected).
+- **Reparse-point protection:** Symlinks or junctions on `%ProgramData%\PredatorLite`, `service-backup.json`, or its atomic `.tmp` staging file are rejected before reading or writing.
+- **Recorded state:** Stores each targeted service's original Windows registry `Start` value (`0–4`), whether it was running (`WasRunning`), and whether `\PredatorSenseLauncher` was enabled (`PredatorTaskWasEnabled`).
+- **Restore revalidation:** Before restoring, every entry in `service-backup.json` is revalidated against the compile-time `restore` allowlist (no duplicates, no unknown service names, valid start-type range `0–4`, and `IsApplied == true`).
+
+### How to Disable or Restore Conflicting Services
+
+<Steps>
+
+1. Open **Settings → Acer services** and click the refresh button to view current service states.
+2. Click **Disable conflicts**, confirm the dialog, and approve the Windows UAC prompt for `PredatorLite.ElevatedHelper.exe`.
+3. PredatorLite writes `%ProgramData%\PredatorLite\service-backup.json`, stops the allowlisted conflict services, sets their start mode to Disabled (`4`), and disables `\PredatorSenseLauncher`.
+4. To revert at any time, click **Restore services** and approve the UAC prompt. `ElevatedHelper` restores the original start modes, restarts services that were originally running, and re-enables `\PredatorSenseLauncher` if it was previously enabled.
+
+</Steps>
+
+<Aside type="tip" title="Measure Impact on Your Own System">
+
+PredatorLite makes no fixed claims of RAM, CPU, temperature, or battery-life savings from disabling conflicting services. Actual resource impact depends on your installed Acer software version, active telemetry sources, and hardware—measure before and after on your own laptop.
+
+</Aside>
+
+## Related Guides
+
+- [Installation](../../getting-started/installation/) — Protected `%ProgramFiles%\PredatorLite` installer vs. Portable ZIP and Microsoft Store channel differences.
+- [Privacy & Security](../../safety/privacy-and-security/) — Least-privilege execution model and secret-handling boundaries.

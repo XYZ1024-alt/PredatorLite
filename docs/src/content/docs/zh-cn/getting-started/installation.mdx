@@ -1,0 +1,109 @@
+---
+title: 下载与安装
+description: 获取 PredatorLite v1.3.0 的 GitHub Releases（Inno Setup 安装程序与 ReadyToRun 便携 ZIP）或 Microsoft Store MSIX 版本，确认 Windows 11 24H2 与运行库要求。
+---
+
+import { Aside, Steps, TabItem, Tabs } from '@astrojs/starlight/components';
+
+PredatorLite v1.3.0 提供两个相互独立的分发渠道：**GitHub Releases** 与 **Microsoft Store**。对于每一个 Stable 正式版本，两个渠道均由同一版本号与同一源码提交构建。
+
+## 系统与运行库前提
+
+| 项目 | 要求 |
+| --- | --- |
+| **操作系统** | 原生 x64 **Windows 11 24H2（build 26100 或更高版本）**；不支持 ARM64 或 x86 |
+| **运行权限** | 主程序 `PredatorLite.exe` 与 `PredatorLite.FanGuard.exe` 始终以**普通用户权限（`asInvoker`）**运行 |
+| **GitHub 版运行库** | [.NET 10 Runtime x64](https://dotnet.microsoft.com/download/dotnet/10.0) 与 [Windows App Runtime 2.3 x64](https://learn.microsoft.com/windows/apps/windows-app-sdk/downloads)（当前应用面向 Windows App SDK `2.3.1`） |
+| **Store MSIX 版运行库** | 由 Microsoft Store 自动管理，安装包自带 `.NET 10` 运行时 |
+| **厂商组件** | 复用本机已安装的 Acer 官方驱动与服务（如 `AASSvc`、`AcerLightingService`、`ASMSvc` 等），PredatorLite 不附带也不自动安装厂商驱动 |
+
+<Aside type="note" title="为何不内置 Acer 驱动或请求主程序常驻管理员权限？">
+  PredatorLite 坚持最小权限与净室互操作原则：普通硬件控制和遥测全部通过本机普通用户可访问的 Acer 服务与 Windows API 完成，无需为监控或电池状态提升权限，也兼容 Windows 内存完整性（HVCI）。详见[Acer 服务依赖与管理](../../features/acer-services/)。
+</Aside>
+
+## 分发渠道对比
+
+| 对比项 | [GitHub Releases](https://github.com/XYZ1024-alt/PredatorLite/releases) | [Microsoft Store（`9PBFRHTRXL2Q`）](https://apps.microsoft.com/detail/9PBFRHTRXL2Q) |
+| --- | --- | --- |
+| **分发格式** | Inno Setup 安装程序（`.exe`）与平衡型 ReadyToRun 便携 `.zip`（均附带 `.sha256` 校验文件） | MSIX 安装包（框架包依赖由 Store 自动处理，自包含 `.NET 10` 运行时） |
+| **软件更新** | 设置页内手动**检查更新**（仅检查 Stable 正式版），经 SHA-256 校验后下载并启动安装程序 | 由 Microsoft Store 自动更新（隐藏应用内检查更新入口） |
+| **冲突服务管理** | 包含 `PredatorLite.ElevatedHelper.exe`（须安装于 `%ProgramFiles%\PredatorLite` 等受保护目录） | **已移除**（不包含提权辅助程序，设置页隐藏停用/恢复冲突服务操作） |
+| **风扇守护（FanGuard）** | 包含（`PredatorLite.FanGuard.exe`） | 包含（`PredatorLite.FanGuard.exe`） |
+| **开机启动机制** | 当前用户注册表 `HKCU\...\Run\PredatorLite` | MSIX 打包版 `PredatorLiteStartup` StartupTask |
+
+## 选择适合你的安装方式
+
+<Tabs>
+  <TabItem label="GitHub Inno Setup 安装程序（推荐）">
+    适合需要完整功能（包括可选的显式冲突服务管理）以及便捷应用内更新检查的用户。
+
+    <Steps>
+      1. 确保系统已安装 **.NET 10 Runtime x64** 与 **Windows App Runtime 2.3 x64**。
+      2. 前往 [GitHub Releases](https://github.com/XYZ1024-alt/PredatorLite/releases) 下载对应版本的 `PredatorLite-Setup-<版本>-win-x64.exe` 及其配套 `.sha256` 文件。
+      3. 在 PowerShell 中核验 SHA-256 校验值，确保与 `.sha256` 文件内容完全一致：
+
+         ```powershell
+         Get-FileHash .\PredatorLite-Setup-1.3.0-win-x64.exe -Algorithm SHA256
+         Get-Content .\PredatorLite-Setup-1.3.0-win-x64.exe.sha256
+         ```
+
+      4. 运行安装程序并按提示授予管理员权限，使安装程序将文件写入受保护目录（默认 `%ProgramFiles%\PredatorLite`）。
+      5. 安装完成后，直接以普通用户身份启动 **PredatorLite**。
+    </Steps>
+
+    <Aside type="tip" title="为何安装程序需要管理员权限，但运行时不需要？">
+      将程序安装到 `%ProgramFiles%\PredatorLite` 等受保护目录，可以防止普通权限进程篡改或替换 `PredatorLite.ElevatedHelper.exe`。安装结束后，主程序 `PredatorLite.exe` 始终以普通用户权限（`asInvoker`）运行；仅在你于**设置**页主动点击**停用冲突服务**或**恢复原服务**时，才会通过 UAC 临时调用 `ElevatedHelper`。
+    </Aside>
+  </TabItem>
+
+  <TabItem label="GitHub ReadyToRun 便携 ZIP">
+    适合希望免安装体验、或自行管理程序目录的用户。
+
+    <Steps>
+      1. 确保系统已安装 **.NET 10 Runtime x64** 与 **Windows App Runtime 2.3 x64**。
+      2. 从 [GitHub Releases](https://github.com/XYZ1024-alt/PredatorLite/releases) 下载 `PredatorLite-<版本>-win-x64-portable.zip` 与配套 `.sha256` 文件。
+      3. 校验 SHA-256 哈希值：
+
+         ```powershell
+         Get-FileHash .\PredatorLite-1.3.0-win-x64-portable.zip -Algorithm SHA256
+         Get-Content .\PredatorLite-1.3.0-win-x64-portable.zip.sha256
+         ```
+
+      4. 将压缩包**完整解压**到一个独立文件夹中，并保持目录结构完整（切勿只单独复制 `PredatorLite.exe`，因为该布局为框架依赖的平衡型 ReadyToRun 目录，包含主程序、`PredatorLite.FanGuard.exe` 与所需托管程序集）。
+      5. 直接双击目录中的 `PredatorLite.exe` 以普通用户权限运行。
+    </Steps>
+
+    <Aside type="caution" title="便携目录的冲突服务管理限制">
+      出于提权安全防护，PredatorLite 会校验 `PredatorLite.ElevatedHelper.exe` 是否位于受保护的系统安装目录中。从桌面、下载目录等用户可写目录运行便携版时，冲突服务管理会被主动拒绝，避免提权辅助程序被未授权替换。若需使用冲突服务管理，请改用 Inno Setup 安装程序。
+    </Aside>
+  </TabItem>
+
+  <TabItem label="Microsoft Store（MSIX）">
+    适合偏好自动管理运行库、自动更新且不需要停用冲突 Acer 服务的用户。
+
+    <Steps>
+      1. 在 Windows 11 24H2 x64 上打开 [Microsoft Store 中的 PredatorLite（`9PBFRHTRXL2Q`）](https://apps.microsoft.com/detail/9PBFRHTRXL2Q)。
+      2. 点击获取并安装。Store 会自动处理包身份（`XYZ1024.PredatorLite`）与运行时依赖。
+      3. 安装完成后直接从开始菜单启动；后续正式版更新由 Microsoft Store 自动推送。
+    </Steps>
+  </TabItem>
+</Tabs>
+
+## SmartScreen 提示与 SHA-256 核验
+
+首次运行刚刚发布的 GitHub 安装程序或便携包时，Windows SmartScreen 可能会弹出未知发布者或信誉提示。这是新发布独立开源软件的常见现象。在继续运行前，请务必：
+
+1. 确认下载来源为官方仓库 [XYZ1024-alt/PredatorLite Releases](https://github.com/XYZ1024-alt/PredatorLite/releases)。
+2. 使用 `Get-FileHash <文件路径> -Algorithm SHA256` 核对文件哈希与对应 `.sha256` 文件完全一致。
+
+## GitHub 版与 Microsoft Store 版的渠道隔离
+
+- **上架时间差**：Microsoft Store 认证流程最长可能需要 3 个工作日，因此同一 Stable 版本的 GitHub Release 与 Store 上架可能不会在同一分钟公开。
+- **禁止同时运行**：两个渠道共享单实例保护边界，不支持同时运行两个实例。
+- **设置不互通**：GitHub 解包版将配置与日志保存在 `%LocalAppData%\PredatorLite\`，而 Microsoft Store 打包版可能由 Windows 重定向至应用包独立数据目录；两个渠道之间的设置不会自动迁移或共享。
+- **切换渠道建议**：若需在 GitHub 版与 Store 版之间切换，建议先彻底退出当前实例并卸载旧渠道版本，再安装另一渠道。
+
+## 下一步
+
+- 阅读[兼容性与设备支持](../compatibility/)，确认你的机型能力探测方式与参考 Profile 说明。
+- 查看[快速上手与日常使用](../quick-start/)，完成首次启动与推荐自动化配置。

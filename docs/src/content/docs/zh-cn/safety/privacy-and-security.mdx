@@ -1,0 +1,110 @@
+---
+title: 隐私与安全策略
+description: PredatorLite 的零遥测隐私承诺、本地数据与日志留存边界、运行时密钥脱敏、最小权限模型与安全漏洞私下上报流程。
+---
+
+import { Aside, Card, CardGrid, LinkCard } from '@astrojs/starlight/components';
+
+PredatorLite 将隐私保护与最小权限作为核心架构前提：应用在本地完成所有硬件控制与状态展示，不收集用户行为，不要求常驻管理员权限，并严格隔离机器运行时密钥与诊断输出。
+
+## 隐私承诺摘要
+
+依据仓库隐私政策（生效日期：2026 年 8 月 11 日），无论是 GitHub 分发版还是 Microsoft Store 分发版，PredatorLite 均遵循以下承诺：
+
+<CardGrid>
+  <Card title="零遥测与零广告" icon="approve-check">
+    不含广告、分析埋点、用户账号、云同步或自动崩溃报告上传，也不出售任何个人数据，不运营任何远程遥测或诊断后端。
+  </Card>
+  <Card title="本机回环硬件通信" icon="laptop">
+    所有硬件控制与遥测连接均仅在本机回环地址（`127.0.0.1` / `localhost`）上与已安装的 Acer 服务通信，不向外部服务器传输数据。
+  </Card>
+  <Card title="显式网络触发" icon="information">
+    仅在用户手动触发检查更新、确认下载安装程序或主动打开项目链接时产生外部网络访问；无静默后台联网。
+  </Card>
+  <Card title="面向一般用户的清晰控制" icon="document">
+    诊断压缩包仅在用户手动点击“导出诊断”并选定路径后生成，永不自动上传；用户完全掌控本地数据留存与删除。
+  </Card>
+</CardGrid>
+
+## 本地数据与目录边界
+
+为提供控制、监控与故障排查功能，PredatorLite 在本地读取并按需保存以下信息：设备厂商/型号/BIOS 与能力状态、运行模式/风扇/灯光/显示/电池与设备设置状态、硬件遥测读数、应用偏好（语言、启动项、热键、OSD、轮询与自动化）、本地 Acer 服务状态（以及用户启用冲突管理时的原启动方式）和运行事件日志。
+
+| 数据类别 | 存储位置 | 留存与保护策略 |
+| --- | --- | --- |
+| **应用设置** | `%LocalAppData%\PredatorLite\settings.json`（Store 版可由 Windows 重定向至应用包隔离目录） | 经临时文件原子替换写入，自动保留上一份有效 `.bak` 备份；损坏 JSON 会移至旁路而不静默覆盖 |
+| **应用日志** | `%LocalAppData%\PredatorLite\logs` | 单后台缓冲写入器；自动将当前用户主目录路径脱敏为 `%USERPROFILE%`；最多保留 **7 天**，并受文件数量与总大小上限约束 |
+| **更新下载缓存（仅 GitHub 版）** | `%LocalAppData%\PredatorLite\Updates` | 仅在用户确认更新后写入唯一临时文件；经字节数与 SHA-256 校验通过后才原子提升并启动，失败或取消立即清理 |
+| **冲突服务备份（仅 GitHub 版）** | `%ProgramData%\PredatorLite\service-backup.json` | 仅在用户显式停用冲突服务时由 `ElevatedHelper` 写入原服务启动模式与任务状态；Store 版不含此路径与功能 |
+
+**数据删除说明：** 卸载程序不会静默抹除用户的设置与日志，以免重装时意外丢失配置。若需彻底清理，请在关闭 PredatorLite 后删除本地应用数据目录（或 Store 应用包数据）；若曾停用冲突服务，请先恢复服务再关闭应用并按需删除 `%ProgramData%\PredatorLite\service-backup.json`。导出的诊断 ZIP 与下载的安装程序可由用户在所选目录直接删除。
+
+## 外部网络行为（按分发渠道区分）
+
+- **GitHub 分发版：** 仅当用户手动点击**检查更新**或确认下载安装程序时，才会通过 HTTPS 请求 GitHub `releases/latest` API 及对应发布资产主机。此类请求包含 GitHub 可见的常规网络元数据（IP 地址与含应用版本号的 PredatorLite User-Agent），受 [GitHub 隐私声明](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement) 约束。更新客户端会严格验证：仅接受单一非草稿、非预发布的 Stable x64 Setup 与其 `.sha256` 伴生文件、强制 HTTPS GitHub URL、限制文件大小并核对字节数及摘要一致性。
+- **Microsoft Store 分发版：** 在编译期完全移除 GitHub 更新检查与安装程序下载功能，安装包分发与更新由 Microsoft Store 按微软服务条款与隐私政策管理。在设置页点击 GitHub 项目链接属于用户显式打开浏览器的操作。
+
+## 诊断导出与运行时密钥脱敏边界
+
+点击**导出诊断**并指定保存路径后，PredatorLite 会生成一份本地 ZIP 文件，内容包含：
+
+- 设备身份与实时能力探测状态
+- 一份当前硬件遥测快照
+- 设备设置与托管服务状态
+- 应用设置与版本信息
+- 最多 3 份近期已脱敏的 PredatorLite 日志
+
+<Aside type="caution" title="运行时密钥绝不落地、不记录、不导出">
+  以下本机运行时机密绝不会被写入日志文件、提交到代码仓库或包含在诊断压缩包内：
+
+  - `HKLM\SOFTWARE\OEM\AcerAgentService\AESkey`
+  - `HKCU\Software\Acer\XSense\AESkey`
+  - 运行期为 `PacketId = 0` 派生的 HS256 JWT 签名密钥与质询令牌（签发后立即在内存中清零）
+
+  诊断包中的 `control-interfaces.json` 仅记录配置存在性、`SupportAES` 标志状态与密钥字符长度等脱敏元数据。分享诊断包前请先人工复查内容，切勿在公开 Issue 中粘贴未脱敏诊断信息、设备序列号或个人路径。
+</Aside>
+
+## 最小权限模型
+
+PredatorLite 严格将日常控制面与特权服务管理隔离：
+
+- **普通用户主程序与守护进程：** `PredatorLite.exe` 与 `PredatorLite.FanGuard.exe` 均以 `asInvoker` 运行，普通用户无需 UAC 即可使用全部日常控制与遥测功能。FanGuard 的命名管道强制启用 `PipeOptions.CurrentUserOnly`，仅接受同用户进程连接。
+- **窄边界提权辅助程序（仅 GitHub 版）：** `PredatorLite.ElevatedHelper.exe` 不链接也不依赖任何硬件协议代码。
+  - **受保护目录校验：** 主程序启动辅助程序前会验证其位于 `%ProgramFiles%\PredatorLite` 等受保护目录，主动拒绝从 `%LocalAppData%` 等用户可写目录（例如直接解压运行的便携版）触发提权，防止同用户非管理员进程篡改提权目标。
+  - **固定命令与路径白名单：** 仅接受 `disable` 与 `restore` 两个子命令、固定计划任务 `\PredatorSenseLauncher` 及固定路径 `%ProgramData%\PredatorLite\service-backup.json`，每次操作前重新校验备份合法性。
+  - **拆分服务白名单：** `disable` 仅允许停用 `AcerDIAgentSvis`、`AcerDeviceEnablingServiceV2` 与 `PredatorService`；`restore` 额外兼容旧版备份中的 `AcerCCAgentSvis`。
+- **Microsoft Store 打包版隔离：** Store MSIX 包完全移除 `PredatorLite.ElevatedHelper.*`，不声明 `allowElevation` 或 `windows.fullTrustProcess` 提权辅助扩展，隐藏停用/恢复冲突服务入口，并确保日常使用零 UAC 弹窗。
+
+## 安全漏洞私下上报
+
+安全修复适用于最新受支持的发布分支与 `main`（自 v1.0.0 首个正式版本起）；旧版本快照与未发布的本地构建不在支持范围内。
+
+<Aside type="danger" title="请勿在公开 Issue 披露安全漏洞">
+  如发现安全问题，请通过仓库已启用的 [GitHub Private Vulnerability Reporting 表单](https://github.com/XYZ1024-alt/PredatorLite/security/advisories/new) 私下提交报告。严禁在公开 Issue 中披露涉及以下领域的漏洞细节：
+
+  - 提权辅助程序（`ElevatedHelper`）或服务管理权限边界
+  - 命名管道认证或单实例进程激活
+  - 任意硬件写入或能力探测门控绕过
+  - FanGuard 风扇安全恢复失效
+  - 诊断压缩包或日志敏感信息泄露
+  - `AASSvc`/AcerService、WMI 或 Quick Access 输入的不安全解析
+</Aside>
+
+提交私下报告时，请提供简明复现步骤、受影响的提交哈希、潜在影响以及建议缓解方案，并在附加任何材料前移除序列号、账号名、本机 AES 键值、个人路径及任何 Acer 专有材料。若私下报告入口暂时不可用，请仅创建一个请求建立私下联系渠道的公开 Issue，切勿包含利用细节。
+
+**安全支持范围边界：** 本项目不为 Acer 厂商固件、驱动、服务或 PredatorSense 本身提供安全响应；涉及厂商组件的漏洞请直接向 Acer 报告。
+
+原始英文政策全文见仓库 [`PRIVACY.md`](https://github.com/XYZ1024-alt/PredatorLite/blob/main/PRIVACY.md) 与 [`SECURITY.md`](https://github.com/XYZ1024-alt/PredatorLite/blob/main/SECURITY.md)。
+
+<CardGrid>
+  <LinkCard
+    title="硬件安全边界"
+    description="查阅写入授权门控、禁止控制路径与 FanGuard 恢复机制。"
+    href="/PredatorLite/zh-cn/safety/hardware-safety/"
+  />
+  <LinkCard
+    title="Acer 服务依赖与冲突管理"
+    description="了解固定白名单冲突服务管理与备份恢复流程。"
+    href="/PredatorLite/zh-cn/features/acer-services/"
+  />
+</CardGrid>

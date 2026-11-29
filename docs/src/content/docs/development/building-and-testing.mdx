@@ -1,0 +1,198 @@
+---
+title: Building, Testing & Releases
+description: Prerequisites, exact .NET 10 CI build/test/format/audit commands, UI automation, manual QA highlights, ReadyToRun publishing, release channels, and Store MSIX packaging.
+---
+
+import { CardGrid, LinkCard, Steps, TabItem, Tabs } from '@astrojs/starlight/components';
+
+All build, verification, and packaging commands run from the repository root in PowerShell on native x64 Windows 11.
+
+## Development Prerequisites
+
+- **OS:** Native x64 **Windows 11 24H2 (build 26100+)** (ARM64 and x86 are unsupported).
+- **SDK:** **.NET 10 SDK `10.0.302`** pinned in `global.json` (`rollForward: latestPatch`).
+- **Windows App SDK / Runtime:** Microsoft Windows App SDK `2.3.1` (NuGet package); **Windows App Runtime 2.3 x64** and **.NET 10 Runtime x64** installed to run the unpackaged app locally.
+- **Inno Setup 6:** Required only when building Windows Setup `.exe` installers (CI pins Inno Setup `6.7.3` with SHA-256 verification).
+- **Visual Studio MSIX Packaging Tools / WAP targets:** Required only when building Microsoft Store `.msixupload` or Sideload packages from `src/PredatorLite.Package`.
+
+## Core Build, Audit & Test Commands
+
+`Directory.Build.props` enables `TreatWarningsAsErrors=true`, `EnableNETAnalyzers=true` (`AnalysisLevel=latest`, `AnalysisMode=Recommended`), `EnforceCodeStyleInBuild=true`, and `NuGetAudit` (`NU1901`–`NU1904` fail the build).
+
+Run the full CI verification sequence before submitting a pull request:
+
+```powershell
+# 1. Restore NuGet packages
+dotnet restore PredatorLite.slnx
+
+# 2. Audit direct and transitive dependencies for vulnerabilities
+dotnet package list --project PredatorLite.slnx --vulnerable --include-transitive --no-restore
+
+# 3. Build all solution projects in Release configuration
+dotnet build PredatorLite.slnx -c Release --no-restore
+
+# 4. Verify .editorconfig and analyzer formatting with zero diffs
+$env:Configuration = "Release"
+dotnet format PredatorLite.slnx --verify-no-changes --no-restore
+
+# 5. Run xUnit test suite (Core, Platform, FanGuard, ElevatedHelper)
+dotnet test PredatorLite.slnx -c Release --no-build
+
+# 6. Run BenchmarkDotNet Dry smoke verification
+dotnet run --project benchmarks\PredatorLite.Benchmarks\PredatorLite.Benchmarks.csproj -c Release --no-build -- --job Dry --filter "*"
+```
+
+### Running the App Locally
+
+Always build and run the WinUI application as an **ordinary user**—do not elevate `PredatorLite.exe`:
+
+```powershell
+dotnet run --project src\PredatorLite.App\PredatorLite.App.csproj
+```
+
+## UI Automation & Manual QA
+
+Because `tests/PredatorLite.Tests` deliberately does not reference the WinUI `PredatorLite.App` project, any UI or XAML change requires successful XAML compilation, automated UI checks, screenshots, and the applicable manual verification passes from [`docs/manual-testing.md`](https://github.com/XYZ1024-alt/PredatorLite/blob/main/docs/manual-testing.md).
+
+### Repeatable Non-Writing UI Automation
+
+With the app running as an ordinary user, execute the non-writing navigation and accessibility harness:
+
+```powershell
+# GitHub / local unpacked build
+.\build\ui-tests.ps1 -AppPid <PID>
+
+# Installed Microsoft Store or Sideload package
+.\build\ui-tests.ps1 -AppPid <PID> -DistributionChannel Store
+```
+
+### Key Manual QA Areas
+
+- **Window, DPI & themes:** Verify `600×840` DIP initial geometry docked 12 DIPs from the pointer monitor's lower-right work area, resize clamps (`560×640` to `640×900` DIPs), 100% / 125% / 150% mixed-DPI scaling, Dark / Light / High Contrast themes, transparency fallback, and Minimize / Close-to-tray caption-button states.
+- **Single-instance & activation:** Launch 10+ concurrent secondary instances during startup and during the 10-second backend probe; confirm exactly one primary instance remains and startup mode restoration runs at most once.
+- **Localization & pages:** Switch live between Simplified Chinese and English across shell, tray, OSD, validation messages, and dialogs; verify `Home` (4 radio tiles, no manual Eco tile), `Cooling` (locked `95 °C / 100%` endpoints, inline validation), `Lighting` (4-zone static vs unified dynamic preview), `Monitor` (3-failure stale indicator), and `Settings`.
+- **HVCI telemetry & fault recovery:** Confirm ordinary-user telemetry populates under Windows Memory Integrity with zero PawnIO/MSR failures, degrades gracefully when `ASMSvc` stops, and recovers after the 10-second retry backoff.
+- **Startup, resume & FanGuard:** Confirm `already-active` launches send zero Acer writes, `PBT_APMRESUMEAUTOMATIC` restores once after wake, and terminating `PredatorLite.exe` during `Max` or `Custom` fan mode causes `PredatorLite.FanGuard.exe` to restore `Auto` within 5 seconds.
+- **Hardware-write testing rule:** Hardware-write tests may be executed as an ordinary user on any profile whose backend probe succeeds; write tests on unverified models or BIOS versions must be validated on-device by the test owner.
+
+## Publishing Layouts & Signing Gates
+
+<Tabs>
+<TabItem label="ReadyToRun (Production)">
+
+```powershell
+.\build\publish.ps1
+```
+
+Produces the validated framework-dependent balanced ReadyToRun directory in `publish\win-x64` containing `PredatorLite`, `PredatorLite.FanGuard`, and `PredatorLite.ElevatedHelper`. The script asserts expected R2R/IL headers, verifies Windows App Runtime bootstrapper Authenticode signatures, rejects non-AMD64 native binaries, 32-bit managed PEs, TraceEvent leftovers, and local Windows ML native DLLs, and enforces an **80 MiB** budget. Retain the entire directory when copying; target systems require `.NET 10 Runtime x64` and `Windows App Runtime 2.3 x64`.
+
+</TabItem>
+<TabItem label="IL Comparison">
+
+```powershell
+.\build\publish.ps1 -OutputPath publish\win-x64-il -ReadyToRun:$false
+```
+
+Produces an all-IL framework-dependent layout under `publish\win-x64-il` (**65 MiB** budget) strictly for startup and size comparison against ReadyToRun. Release assets always use ReadyToRun.
+
+</TabItem>
+<TabItem label="Local Unsigned Installer">
+
+```powershell
+.\build\build-installer.ps1 -SkipSigning
+```
+
+Writes a local test-only installer under `artifacts\installer\unsigned` (named with `-unsigned`) without reading or modifying `publish\`. Never attach local unsigned test output to a GitHub Release.
+
+</TabItem>
+</Tabs>
+
+### Release Policy & Signing Integration Gates
+
+```powershell
+# Verify Beta < RC < Stable version/file-version policy
+.\build\test-release-version.ps1
+
+# Run full local signing gate (rejects Debug & private CAs, exercises cleanup, verifies SHA-256 + RFC 3161)
+.\build\test-installer-signing.ps1
+```
+
+Optional Authenticode-signed installer builds use a publicly trusted Code Signing certificate in `CurrentUser\My` chaining to `LocalMachine\AuthRoot`:
+
+```powershell
+$env:PREDATORLITE_SIGNING_THUMBPRINT = "<certificate SHA-1 thumbprint>"
+.\build\build-installer.ps1
+```
+
+Signed builds stage in an isolated `artifacts` workspace without mutating `publish\win-x64`, sign all eight PredatorLite-owned EXE/DLL files plus Setup and the generated uninstaller with SHA-256 and RFC 3161 timestamps, verify signatures via SignTool, and atomically promote Setup and `.sha256` to `publish\installer` only after every gate passes.
+
+## Release Channels & GitHub Workflows
+
+`Directory.Build.props` defines the three-component base version (currently `1.3.0`). `build/prepare-release.ps1` produces exactly four matching ReadyToRun assets in `publish\release`—portable ZIP, Inno Setup EXE, and one `.sha256` sidecar for each:
+
+```powershell
+.\build\prepare-release.ps1 -Version 1.3.0 -Channel Stable
+.\build\prepare-release.ps1 -Version 1.3.0 -Channel RC -Iteration 1
+.\build\prepare-release.ps1 -Version 1.3.0 -Channel Beta -Iteration 1
+```
+
+### CI vs. Manual Release Workflow Policy
+
+- **Public CI (`.github/workflows/build.yml`):** Runs on pushes to `main`, pull requests, and `workflow_dispatch`. Executes version-policy tests, restore, vulnerability audit, Release build, format check, xUnit tests, BenchmarkDotNet `Dry`, and both IL and ReadyToRun publishes. On non-PR runs it installs pinned Inno Setup `6.7.3` and validates an `rc.1` installer without uploading any downloadable artifact.
+- **Release workflow (`.github/workflows/release.yml`):** Strictly manual (`workflow_dispatch`). Existing complete release tags are never overwritten.
+
+| Channel | `iteration` input | `confirm_public` | Output & visibility |
+| --- | --- | --- | --- |
+| **`beta`** | Required (`1–9999`) | Must be `false` | Internal **Draft Pre-release** visible only to repository users with push access. Do not use public Actions artifacts for internal Beta distribution; use a private repository or private storage if testers lack push access. |
+| **`rc`** | Required (`1–9999`) | Must be `true` | Public GitHub **Pre-release** (`vX.Y.Z-rc.N`) with 4 assets. |
+| **`stable`** | Must be empty | Must be `true` | Public GitHub **Release** (`vX.Y.Z`) with 4 assets **plus** builds, validates, and uploads the Microsoft Store `.msixupload` + `.sha256` Actions artifact (30-day retention). |
+
+## Microsoft Store Stable MSIX Packaging
+
+Microsoft Store distributes **Stable releases only** (never Beta or RC), built from the exact same workflow run and commit as the corresponding GitHub Stable release.
+
+<Steps>
+
+1. **Build and validate the Store upload candidate**
+
+   ```powershell
+   .\build\build-store-package.ps1 -Configuration Release -Version 1.3.0 -Mode StoreUpload
+
+   .\build\test-store-package.ps1 `
+     -PackagePath publish\store\PredatorLite-Store-1.3.0-win-x64.msixupload `
+     -ExpectedVersion 1.3.0.0
+   ```
+
+   Produces `publish\store\PredatorLite-Store-1.3.0-win-x64.msixupload` and its `.sha256` sidecar. Validation enforces exact Partner Center identity (`XYZ1024.PredatorLite`, publisher `CN=AD743FEC-8EA7-47AF-A7E4-DB022A7071DA`, product `9PBFRHTRXL2Q`), x64-only MSIX, `.NET 10` self-contained runtime, `PredatorLite.exe` + `PredatorLite.FanGuard.exe`, `PredatorLiteStartup` task, complete PRI/XBF resources, and complete absence of `PredatorLite.ElevatedHelper.*`, `allowElevation`, and `windows.fullTrustProcess` helper extensions.
+
+2. **Optional disposable-VM Sideload test**
+
+   ```powershell
+   .\build\build-store-package.ps1 `
+     -Configuration Release `
+     -Version 1.3.0 `
+     -Mode Sideload `
+     -CertificatePath C:\secure\PredatorLite-Test.pfx `
+     -CertificatePassword $certificatePassword
+   ```
+
+   Outputs a WAP-generated `_Test` directory under `artifacts\store` (never touching `publish\store`) for clean-VM validation without preinstalled .NET or Windows App Runtime. Remove the disposable certificate and package afterward.
+
+3. **Manual Partner Center submission**
+
+   Download `PredatorLite-Store-<version>-win-x64` from the Stable release workflow, verify its SHA-256 sidecar, and upload the `.msixupload` manually to Partner Center product `9PBFRHTRXL2Q` using the listing copy and certification notes in [`docs/store-submission.md`](https://github.com/XYZ1024-alt/PredatorLite/blob/main/docs/store-submission.md). If certification requires a package fix, increment `Directory.Build.props` and run a new Stable workflow rather than reusing the rejected version.
+
+</Steps>
+
+<CardGrid>
+  <LinkCard
+    title="Architecture Overview"
+    description="Solution layout, concurrency gates, critical vs deferred startup, and JSON contexts."
+    href="/PredatorLite/development/architecture/"
+  />
+  <LinkCard
+    title="Performance & Startup Evidence"
+    description="Microbenchmarks, startup scopes, ReadyToRun budgets, and Native AOT audit."
+    href="/PredatorLite/development/performance/"
+  />
+</CardGrid>

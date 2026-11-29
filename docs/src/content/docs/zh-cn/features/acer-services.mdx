@@ -1,0 +1,74 @@
+---
+title: Acer 服务依赖与管理
+description: 了解 PredatorLite 依赖的本机 Acer 必需与可选运行时组件、缺失时的优雅降级规则，以及仅限 GitHub 版的 ElevatedHelper 固定白名单冲突服务管理。
+---
+
+import { Aside, Badge, Steps } from '@astrojs/starlight/components';
+
+PredatorLite 直接复用设备上已经安装的 Acer 官方驱动与本机服务，**不附带、不自动安装、不自动启动也不替换**任何 Acer 驱动、服务、固件或安装程序。
+
+## 运行时组件清单
+
+在**设置 → Acer 服务**中，你可以随时展开查看本机各个 Acer 组件的当前运行状态与启动方式，并点击刷新按钮重新采集：
+
+| 组件名称 | 端点 / 职责 | 级别 | 缺失或停止时的影响 |
+| --- | --- | --- | --- |
+| `AASSvc` | Acer Agent Service（`127.0.0.1:46933`）；负责运行模式、风扇控制、显卡连接方式、灯光与 PredatorSense/NitroSense 5.x 动态能力查询 | <Badge text="控制必需" variant="danger" /> | 仅依赖服务的控制项（灯光、显卡连接方式等）不可用；若同时无可用 WMI，运行模式与风扇控制也进入只读 |
+| `AcerLightingService` | 路由键盘与机身标志灯光命令 | <Badge text="灯光必需" variant="danger" /> | **灯光**页保持只读，不尝试绕过服务直接写硬件 |
+| `ASMSvc` | Acer System Monitor（`127.0.0.1:46753`）；普通用户级 CPU/GPU 温度、频率、负载、内存与风扇转速主遥测 | <Badge text="强烈推荐" variant="tip" /> | 回退到 Windows 处理器计数器与受限 GPU/内存监控，Acer 专用字段（如部分温度/风扇转速）可能不可用 |
+| `AcerCCAgentSvis` | Acer Care Center 本地 WebSocket（`wss://localhost:4343/`）；当 `BatteryControl` WMI 不可用或被拒时的普通用户 **80% 充电上限**回退通道 | <Badge text="充电上限回退" variant="note" /> | 若 `BatteryControl` WMI 同时受限，则 **80% 充电上限**保持不可用；**永不被停用** |
+| `AcerApplicationBaseDriver_Device` | Acer ACPI/WMI 桥接驱动，供 Acer 服务与 WMI 回退通道使用 | <Badge text="WMI 必需" variant="caution" /> | Acer WMI 回退路径不可用 |
+| `AcerQAAgentSvis` | Acer Quick Access 本地 WebSocket（`wss://localhost:5141/`）；仅用于监听机身物理性能 **Mode 键**事件 | <Badge text="可选" variant="default" /> | 仅物理 **Mode 键**不可用；界面点击、`Ctrl+Alt+F12` 与 PredatorSense 键不受影响 |
+| `AcerServiceSvc` | Acer Service Component Service（5.x 栈上的厂商云遥测/清单组件，端口 `15152`），保留在服务清单中供兼容性观测 | <Badge text="仅观测" variant="default" /> | 不参与硬件控制，永不被停用 |
+
+<Aside type="note" title="为何不捆绑 Acer 驱动或自动启动服务？">
+  捆绑或再分发厂商驱动、二进制组件与固件既违反独立净室互操作边界，也可能与不同机型/BIOS 版本的官方驱动产生冲突。缺失组件会被统一视为能力探测失败，受影响控件保持只读或禁用，其余正常组件继续工作。
+</Aside>
+
+## 显式冲突服务管理（仅 GitHub 安装版）
+
+如果你在电脑上保留了官方 PredatorSense 套件并希望减少后台冲突（例如避免 PredatorSense 自动拉起或争抢控制权），PredatorLite 在 **GitHub 安装版**的**设置 → Acer 服务**中提供了显式的**停用冲突服务**与**恢复原服务**功能。
+
+<Aside type="caution" title="渠道与安装路径前提">
+  - **Microsoft Store MSIX 版**：已完全移除 `PredatorLite.ElevatedHelper.exe`，设置页不显示冲突服务管理卡片。
+  - **GitHub 便携 ZIP 版**：如果解压在桌面、下载等用户可写目录，调用 `ElevatedHelper` 会被主动拦截，防止非管理员进程替换提权辅助程序。
+  - **GitHub Inno Setup 安装版**：安装在 `%ProgramFiles%\PredatorLite` 等受保护目录后即可使用该功能。
+</Aside>
+
+### `ElevatedHelper` 的严格最小权限边界
+
+主程序 `PredatorLite.exe` 始终保持普通用户权限（`asInvoker`），在启动时**绝不**静默改动任何 Windows 服务或计划任务。只有当你主动点击**停用冲突服务**或**恢复原服务**并确认弹窗后，主程序才会通过 UAC（`runas`）一次性唤起 `PredatorLite.ElevatedHelper.exe`：
+
+- **零硬件协议依赖**：`ElevatedHelper` 不引用、也不包含任何 Acer 硬件通信或 WMI/EC 写入代码。
+- **固定双子命令**：仅接受 `disable` 与 `restore` 两个子命令，拒绝其他任意参数。
+- **固定备份路径与防符号链接校验**：仅允许读写 `%ProgramData%\PredatorLite\service-backup.json`，拒绝任意其他路径，且拒绝目录或文件（含临时文件 `.tmp`）上的重解析点（Reparse Point / 符号链接）。
+
+### 拆分式编译期服务白名单
+
+为了同时兼顾冲突治理与普通用户级电池养护回退，`ElevatedHelper` 在编译期将白名单严格拆分为两个集合：
+
+| 操作 | 允许作用的对象 | 说明 |
+| --- | --- | --- |
+| **`disable`（停用）** | `AcerDIAgentSvis`、`AcerDeviceEnablingServiceV2`、`PredatorService`（旧版服务名，PredatorSense 5.x 机型通常未安装），以及 `\PredatorSenseLauncher` 计划任务 | **绝不停用** `AcerCCAgentSvis`，确保普通用户 80% 充电上限回退通道持续可用；亦绝不触碰 `AASSvc`、`AcerLightingService`、`ASMSvc` 等必需组件 |
+| **`restore`（恢复）与备份校验** | 上述三个服务与 `\PredatorSenseLauncher` 计划任务，**外加**对旧版备份中 `AcerCCAgentSvis` 条目的向后兼容 | 保证早期版本生成的 `service-backup.json` 仍可顺利通过白名单验证并完整恢复 |
+
+### 备份与恢复执行流程
+
+<Steps>
+  1. **读取并原子备份原始状态**
+     执行 `disable` 前，`ElevatedHelper` 会逐项读取目标服务的原始注册表启动类型（`Start` 值）、当时是否正在运行，以及 `\PredatorSenseLauncher` 计划任务的启用状态，通过临时文件原子写入 `%ProgramData%\PredatorLite\service-backup.json`。若已存在损坏或非法备份文件，helper 会拒绝覆盖并直接退出。
+  2. **停止并禁用冲突项**
+     仅对白名单内的目标服务执行停止并设置启动方式为禁用（`4`），同时禁用 `\PredatorSenseLauncher` 计划任务。
+  3. **按备份精确恢复**
+     点击**恢复原服务**时，`ElevatedHelper` 先校验 `service-backup.json` 存在、处于已应用状态且每条记录都在固定恢复白名单及合法启动类型范围内，再逐项还原原启动方式、启动原本正在运行的服务，并在备份记录其原为启用时重新启用 `\PredatorSenseLauncher`。
+</Steps>
+
+## 关于资源占用的实事求是说明
+
+PredatorLite **不宣称**固定的内存、CPU 占用、温度或续航提升百分比。实际资源消耗取决于本机安装的 Acer 官方组件版本、已启用的 PredatorLite 特性（如性能浮窗与自定义风扇曲线）、轮询频率以及具体硬件平台。如需对比不同服务组合的开销，建议在目标设备上实测评估。
+
+## 延伸阅读
+
+- 查看[硬件安全边界](../../safety/hardware-safety/)，了解权限边界与全部受控路径。
+- 查看[协议来源与平台接口](../../safety/protocol-provenance/)，了解 `AASSvc`、`ASMSvc`、`AcerCCAgentSvis` 与 `AcerQAAgentSvis` 的本地端口与互操作规范。
+- 查看[隐私与安全策略](../../safety/privacy-and-security/)，了解本地数据目录、日志脱敏与备份清理方式。

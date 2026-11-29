@@ -1,0 +1,144 @@
+---
+title: Privacy & Security
+description: Zero-telemetry privacy policy, local data paths, secret redaction rules, ordinary-user vs ElevatedHelper privilege boundaries, and vulnerability reporting.
+---
+
+import { Aside, Card, CardGrid, LinkCard, TabItem, Tabs } from '@astrojs/starlight/components';
+
+PredatorLite is built to run locally as an ordinary Windows user with zero remote telemetry, strict secret hygiene, and a narrowly scoped privilege boundary for optional service-conflict management.
+
+## Privacy Commitments
+
+*(Reflects [`PRIVACY.md`](https://github.com/XYZ1024-alt/PredatorLite/blob/main/PRIVACY.md), effective August 11, 2026.)*
+
+<CardGrid>
+<Card title="Zero telemetry & analytics" icon="approve-check">
+
+PredatorLite includes no advertising, analytics, cloud synchronization, user accounts, or automatic crash-report uploads, and never sells personal data.
+
+</Card>
+<Card title="Local-first hardware control" icon="laptop">
+
+All hardware control and monitoring happen over localhost interfaces (`127.0.0.1` / `localhost`) and Windows APIs on the same machine—nothing is sent to PredatorLite servers.
+
+</Card>
+</CardGrid>
+
+### Network Communication Boundaries
+
+<Tabs>
+<TabItem label="GitHub Builds">
+
+- **Localhost only during normal use:** Local TCP and WebSocket connections to installed Acer services never leave the machine.
+- **Manual update checks only:** GitHub-distributed builds contact GitHub HTTPS endpoints (`releases/latest` and release-asset hosting) **only** when the user explicitly clicks **Check for updates** or confirms an installer download.
+- **Standard HTTPS metadata:** GitHub receives normal HTTP request metadata (such as client IP address and a PredatorLite user-agent string containing the app version) under the [GitHub Privacy Statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement).
+- **Integrity checks:** Every downloaded Stable Setup installer is verified against its release `.sha256` sidecar, declared byte size, and GitHub asset digest before promotion; failed or cancelled downloads delete the partial file and never run Setup.
+
+</TabItem>
+<TabItem label="Microsoft Store Builds">
+
+- **No in-app updater:** The GitHub update checker and installer downloader are compiled out of Store packages (`STORE_DISTRIBUTION`).
+- **Platform-managed updates:** Microsoft Store delivers and updates the MSIX package under Microsoft's terms and privacy practices.
+- **Explicit external links:** Selecting the GitHub project link opens the user's browser only on an explicit click.
+
+</TabItem>
+</Tabs>
+
+## Local Data Storage & Deletion
+
+PredatorLite processes device identity (manufacturer, model, BIOS, capabilities), hardware control states, live telemetry, app preferences, local Acer service status, and redacted application logs on the local machine.
+
+| Artifact | Location | Retention & protection |
+| --- | --- | --- |
+| **Settings** | `%LocalAppData%\PredatorLite\settings.json` *(or package-specific storage for Store builds)* | Written via temporary file and atomic replacement; previous valid file retained as `.bak`; corrupt JSON moved aside |
+| **Logs** | `%LocalAppData%\PredatorLite\logs` *(or package-specific storage for Store builds)* | Current user-profile path redacted to `%USERPROFILE%`; max **7-day** retention, bounded by file-count and total-size limits |
+| **Downloaded updates** | `%LocalAppData%\PredatorLite\Updates` *(GitHub builds only)* | Written to uniquely named partial file and promoted only after SHA-256 and byte-count verification |
+| **Service backup** | `%ProgramData%\PredatorLite\service-backup.json` *(GitHub builds only)* | Created only when the user explicitly invokes conflict management via `ElevatedHelper` |
+
+### User-Initiated Diagnostic Exports
+
+Diagnostic ZIP archives are created **only** when the user selects **Export diagnostics** and chooses a destination path. PredatorLite never uploads diagnostic archives. An archive can contain:
+
+- device identity and probed capabilities (`control-interfaces.json` records metadata only);
+- one current hardware telemetry snapshot;
+- device-setting and managed-service inventory state;
+- application settings and version metadata;
+- up to three recent redacted PredatorLite log files.
+
+<Aside type="caution" title="Inspect diagnostics before sharing">
+  Even with automated secret and path redaction, diagnostic archives can still reveal hardware configuration or error context. Inspect the archive before attaching it to a public issue and never post unredacted logs or serial numbers publicly.
+</Aside>
+
+### Deleting Local Data
+
+Local settings and logs are intentionally preserved across uninstalls so reinstalling does not erase preferences. To remove all local data after closing PredatorLite, delete `%LocalAppData%\PredatorLite` (or reset/remove the Store package data in Windows Settings), delete any user-saved diagnostic archives or downloaded installers, and—after restoring any disabled Acer services—delete `%ProgramData%\PredatorLite\service-backup.json`.
+
+## Secret Hygiene & Redaction Policy
+
+PredatorLite strictly separates runtime secrets from diagnostics and source control:
+
+- **Never logged, committed, or exported:**
+  - Machine-local registry AES keys (`HKLM\SOFTWARE\OEM\AcerAgentService\AESkey` and legacy `HKCU\Software\Acer\XSense\AESkey`);
+  - Runtime-derived `PacketId = 0` HS256 JWT signing keys (held solely in memory and zeroed immediately after signing);
+  - Challenge nonces and signed JWT challenge tokens;
+  - Unredacted user-profile directory paths in logs (always replaced with `%USERPROFILE%`).
+- **Metadata-only diagnostics:** `control-interfaces.json` records only non-secret diagnostics metadata (whether an AES registry entry exists, `SupportAES` flag state, and key character length).
+
+## Privilege Boundary: Ordinary User vs. `ElevatedHelper`
+
+Both the main WinUI application (`PredatorLite.exe`) and the fan watchdog (`PredatorLite.FanGuard.exe`) run strictly as an ordinary user (`asInvoker`). Neither requests administrator elevation for hardware control, WMI reads, or telemetry.
+
+### Narrow Scope of `PredatorLite.ElevatedHelper.exe`
+
+In **GitHub-distributed builds only**, `PredatorLite.ElevatedHelper.exe` handles explicit, user-initiated service-conflict management with strict compile-time guardrails:
+
+| Guardrail | Enforced behavior |
+| --- | --- |
+| **No hardware protocol access** | `ElevatedHelper` references only `PredatorLite.Core` and has zero AcerService, WMI, Care Center, or lighting code. |
+| **Protected-directory trust check** | PredatorLite refuses to launch `ElevatedHelper` from a user-writable directory (such as a portable copy in `%LocalAppData%\Programs\PredatorLite`). It requires a protected install location such as `%ProgramFiles%\PredatorLite` so a non-admin process cannot tamper with the helper binary. |
+| **Command allowlist** | Accepts exactly two commands: `disable` and `restore`. All other arguments exit immediately. |
+| **Fixed backup path** | Accepts only a file named `service-backup.json` under `%ProgramData%\PredatorLite`. Every backup entry is revalidated before any service operation executes. |
+| **Split service allowlist** | `disable` targets only `AcerDIAgentSvis`, `AcerDeviceEnablingServiceV2`, `PredatorService` (legacy), and the fixed `\PredatorSenseLauncher` scheduled task. **`AcerCCAgentSvis` is never disabled** so ordinary-user 80% battery charge-limit fallback remains available. `restore` and backup validation accept those three plus legacy `AcerCCAgentSvis` entries so backups created by earlier releases remain valid and restorable. |
+| **Microsoft Store builds** | `PredatorLite.ElevatedHelper.*` is completely excluded from the MSIX package; `allowElevation` and `windows.fullTrustProcess` helper extensions are absent, and conflict-management actions are hidden in Settings. |
+
+## Security Policy and Vulnerability Reporting
+
+*(Reflects [`SECURITY.md`](https://github.com/XYZ1024-alt/PredatorLite/blob/main/SECURITY.md).)*
+
+Security fixes apply to the latest supported release branch (formal releases from `v1.0.0` onward) and `main`. Older snapshots and unpublished local builds are not supported.
+
+<Aside type="danger" title="Report vulnerabilities privately">
+  Do **not** open a public GitHub issue for security vulnerabilities. Submit reports through GitHub's [Private Vulnerability Reporting form](https://github.com/XYZ1024-alt/PredatorLite/security/advisories/new).
+</Aside>
+
+Use private reporting for any issue affecting:
+
+- the `ElevatedHelper` privilege or service-management boundary;
+- named-pipe authentication, `FanGuard` IPC, or single-instance activation;
+- arbitrary hardware writes or capability-gate bypasses;
+- `FanGuard` fan recovery failures;
+- diagnostic archive secret or data exposure;
+- unsafe parsing of `AASSvc` / AcerService, WMI, Care Center, or Quick Access input.
+
+### What to Include (and Redact)
+
+Provide a concise reproduction, affected commit or release version, impact assessment, and any suggested mitigation. **Remove** serial numbers, Windows account names, machine-specific AES registry keys, unredacted log paths, and proprietary Acer material before attaching evidence.
+
+If Private Vulnerability Reporting is unavailable, open a minimal public issue asking only for a private contact channel—never include exploit details.
+
+### Security Scope Boundary
+
+PredatorLite does not provide security support for Acer firmware, kernel drivers, Acer Windows services, or PredatorSense; report defects in those components directly to Acer. Static localhost protocol constants used to interoperate with local Acer WebSockets are not account credentials, whereas machine-local secrets must never be committed or exported.
+
+<CardGrid>
+  <LinkCard
+    title="Hardware Safety Boundary"
+    description="Capability gates, FanGuard recovery invariants, and forbidden hardware paths."
+    href="/PredatorLite/safety/hardware-safety/"
+  />
+  <LinkCard
+    title="Architecture Overview"
+    description="Solution layout, manual composition root, concurrency gates, and JSON serialization."
+    href="/PredatorLite/development/architecture/"
+  />
+</CardGrid>

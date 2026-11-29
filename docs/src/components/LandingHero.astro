@@ -1,0 +1,106 @@
+---
+import { Image } from 'astro:assets';
+import type { ImageMetadata } from 'astro';
+
+interface HeroAction {
+  label: string;
+  href: string;
+  external?: boolean;
+}
+
+interface Props {
+  eyebrow?: string;
+  title: string;
+  lead: string;
+  primaryAction: HeroAction;
+  secondaryAction?: HeroAction;
+  image: ImageMetadata;
+  imageAlt: string;
+}
+
+const { eyebrow, title, lead, primaryAction, secondaryAction, image, imageAlt } = Astro.props;
+---
+
+<section class="not-content pl-hero" aria-labelledby="_top">
+  <div class="pl-hero-masthead">
+    <div class="pl-hero-heading">
+      {eyebrow && (
+        <p class="pl-eyebrow">
+          <span class="pl-eyebrow-dot" aria-hidden="true"></span>
+          <span>{eyebrow}</span>
+        </p>
+      )}
+      <h1 id="_top" class="pl-hero-title">{title}</h1>
+    </div>
+
+    <div class="pl-hero-aside">
+      <p class="pl-hero-lead">{lead}</p>
+      <div class="pl-hero-actions">
+        <a
+          class="pl-btn pl-btn-primary"
+          href={primaryAction.href}
+          target={primaryAction.external ? '_blank' : undefined}
+          rel={primaryAction.external ? 'noopener noreferrer' : undefined}
+        >
+          <span>{primaryAction.label}</span>
+          <svg class="pl-btn-icon" width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            {primaryAction.external ? (
+              <path
+                d="M5.5 3.5H12.5V10.5M12.25 3.75L4 12"
+                stroke="currentColor"
+                stroke-width="1.5"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+            ) : (
+              <path
+                d="M3.5 8H12.5M9 4.5L12.5 8L9 11.5"
+                stroke="currentColor"
+                stroke-width="1.5"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+            )}
+          </svg>
+        </a>
+
+        {secondaryAction && (
+          <a
+            class="pl-btn pl-btn-secondary"
+            href={secondaryAction.href}
+            target={secondaryAction.external ? '_blank' : undefined}
+            rel={secondaryAction.external ? 'noopener noreferrer' : undefined}
+          >
+            <span>{secondaryAction.label}</span>
+            {secondaryAction.external && (
+              <svg class="pl-btn-icon" width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path
+                  d="M5.5 3.5H12.5V10.5M12.25 3.75L4 12"
+                  stroke="currentColor"
+                  stroke-width="1.5"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                />
+              </svg>
+            )}
+          </a>
+        )}
+      </div>
+    </div>
+  </div>
+
+  <div class="pl-hero-stage">
+    <div class="pl-hero-bezel">
+      <Image
+        src={image}
+        alt={imageAlt}
+        widths={[720, 1080, 1395]}
+        sizes="(min-width: 72rem) 1080px, 100vw"
+        loading="eager"
+        fetchpriority="high"
+        decoding="async"
+        class="pl-hero-image"
+      />
+    </div>
+  </div>
+</section>

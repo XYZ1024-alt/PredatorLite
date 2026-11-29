@@ -1,0 +1,89 @@
+---
+title: Quick Start
+description: First launch walkthrough, critical vs. deferred startup, system tray, performance OSD, single-instance activation, startup operating-mode restoration, and automation.
+---
+
+import { Aside, Card, CardGrid, Steps } from '@astrojs/starlight/components';
+
+Once installed, PredatorLite launches quickly into a compact bottom-right utility window designed to stay out of your way until needed.
+
+## First Launch Walkthrough
+
+<Steps>
+
+1. **Launch as an ordinary user.** Start **PredatorLite** from the Start menu (or run `PredatorLite.exe` from the extracted portable folder). The window automatically docks to the bottom-right corner of the monitor currently containing your mouse cursor.
+2. **Pick your interface language.** PredatorLite ships with live Simplified Chinese (`zh-CN`, initial default) and English (`en-US`) localization. Open **Settings → General → Language** to switch immediately without restarting.
+3. **Verify device readiness.** Wait briefly while PredatorLite probes your hardware capabilities. When ready, the **Home** tab unlocks supported controls for Operating Mode, Fan Control, Battery 80% Charge Limit, Quick Lighting, Graphics Routing, Display Refresh Rate, and LCD Overdrive.
+4. **Navigate with the 5-tab bottom bar:**
+   - **Home** — Daily operating modes, quick Auto/Max fan switch, battery charge limit, CPU/GPU snapshot, quick lighting, GPU routing, and display refresh rate / LCD overdrive.
+   - **Cooling** — Live CPU/GPU thermal & RPM bars, Auto/Max controls, `FanGuard` protection badge, and the interactive custom fan curve chart and editor.
+   - **Lighting** — Four-zone static keyboard deck or unified dynamic-effect preview, brightness/speed/direction controls, and optional chassis logo toggle.
+   - **Monitor** — Grouped CPU, GPU, and System live telemetry cards with stale-data detection.
+   - **Settings** — Language, startup behavior, power automations, OSD, global hotkeys, Acer service inventory, optional conflict management (GitHub builds), logs/diagnostics, and updates.
+
+</Steps>
+
+## Critical vs. Deferred Startup
+
+To keep launch latency low—especially when starting automatically at Windows sign-in—PredatorLite splits initialization into two phases:
+
+<CardGrid>
+<Card title="1. Control-Critical Phase" icon="rocket">
+
+Runs immediately on launch:
+
+- Loads `%LocalAppData%\PredatorLite\settings.json` in parallel with a lightweight read-only platform probe.
+- Reads device identity, BIOS version, AC/battery power state, and current operating mode (`AASSvc` or WMI, retrying read-only within a 10-second deadline if Acer services are still starting).
+- Restores **only** the target operating mode (skipped with no Acer write if hardware already matches).
+
+</Card>
+<Card title="2. Deferred Phase" icon="setting">
+
+Runs asynchronously after the critical path is ready:
+
+- Probes full capabilities (fan control, lighting, logo `device: 4`, GPU MUX, battery charge limit, display refresh rates, and device switches).
+- Reads the initial telemetry snapshot and starts adaptive polling (`2 s` when window visible, OSD active, or Custom fan active; `15 s` when hidden in the tray).
+- Connects the optional physical Mode-key listener (`AcerQAAgentSvis`) and populates the Acer service inventory.
+
+</Card>
+</CardGrid>
+
+When launched hidden (via **Start minimized to tray**, `--background`, or the Store `PredatorLiteStartup` task), PredatorLite keeps the main UI shell and pages completely lazy until you open the window.
+
+## Window, Tray, Single Instance & Shortcuts
+
+- **Close to tray:** Clicking the window close button hides PredatorLite to the system tray and puts the hidden window into Windows Efficiency Mode rather than exiting. Left-click the tray icon to re-open and re-dock on your active monitor; right-click for **Open PredatorLite** or **Exit**.
+- **Single-instance activation:** Launching PredatorLite a second time does not start a duplicate process or re-run hardware initialization—the new process redirects activation to the running primary instance and brings its window forward.
+- **Global shortcuts** (enabled by default; toggle in **Settings → Automation and shortcuts → Enable global shortcuts**):
+  - `Ctrl+Alt+F11` — Show and dock the PredatorLite window on the monitor containing the cursor.
+  - `Ctrl+Alt+F12` — Cycle operating modes (`Silent → Balanced → Performance → Turbo`).
+- **Dedicated PredatorSense key:** While PredatorLite is running, its low-level keyboard listener consumes physical transitions of the PredatorSense launch key (scan code `0x75` on `PHN16-71`) and toggles the main window on key release. It cannot cold-start PredatorLite after the process exits.
+- **Physical Mode key:** If `AcerQAAgentSvis` (`wss://localhost:5141/`) is running, pressing the laptop's physical performance Mode key also cycles operating modes.
+- **Performance OSD:** Enable **Settings → Automation and shortcuts → Show performance overlay** to display a compact, topmost, click-through overlay showing the active operating mode, fan mode, CPU temperature, GPU temperature, and CPU fan RPM.
+
+## Startup Restore Policy & Power Automation
+
+Configure everyday automation under **Settings → General** and **Settings → Automation and shortcuts**:
+
+| Setting | Behavior |
+| --- | --- |
+| **Run at startup** | Registers `HKCU\...\Run\PredatorLite` (GitHub builds) or enables the packaged `PredatorLiteStartup` StartupTask (Microsoft Store builds). |
+| **Start minimized to tray** | Keeps the window hidden in the tray after startup initialization finishes. |
+| **Use Eco mode on battery** | Automatically remembers your current non-Eco mode into `LastAcMode` and switches to **Eco** when running on battery, then restores `LastAcMode` when AC power returns. |
+| **Switch refresh rate with power source** | Automatically selects the lowest advertised display refresh rate on battery and the highest advertised refresh rate on AC power. |
+
+<Aside type="note" title="Minimal Startup & Resume Restoration">
+
+On startup and Windows resume (`PBT_APMRESUMEAUTOMATIC`), PredatorLite restores **only** your saved operating mode (or **Eco** on battery when battery automation is enabled). Fan modes/curves, keyboard and logo lighting, GPU routing, battery charge limits, and device switches are **never** replayed automatically. See [Operating Modes](../../features/operating-modes/) for the complete restoration rules.
+
+</Aside>
+
+## Optional Conflict-Service Management (GitHub Builds)
+
+PredatorLite never disables or alters Acer services silently during startup. If you installed PredatorLite via the GitHub Inno Setup installer into a protected folder (`%ProgramFiles%\PredatorLite`) and notice PredatorSense background tasks interfering with modes or the PredatorSense key:
+
+1. Open **Settings → Acer services** to inspect the live status and start mode of each required and managed Acer service.
+2. Click **Disable conflicts**, review the confirmation prompt, and approve the UAC prompt for `PredatorLite.ElevatedHelper.exe`.
+3. Original start modes and `\PredatorSenseLauncher` state are backed up to `%ProgramData%\PredatorLite\service-backup.json` before changes are applied. You can click **Restore services** at any time to revert them cleanly.
+
+See [Acer Services & Conflict Management](../../features/acer-services/) for the exact service allowlists and security boundaries.

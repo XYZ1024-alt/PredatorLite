@@ -1,0 +1,223 @@
+---
+title: Protocol Provenance & Interfaces
+description: Independent clean-room interoperability statement, observable localhost Acer interfaces, RGB payloads, open-source provenance citations, and source boundaries.
+---
+
+import { Aside, CardGrid, LinkCard, TabItem, Tabs } from '@astrojs/starlight/components';
+
+PredatorLite is an independently authored, clean-room interoperability client that communicates exclusively with Acer services and drivers already installed on the user's laptop. It does not bundle, replace, or distribute Acer software, drivers, firmware, or artwork.
+
+<Aside type="note" title="Trademark and affiliation notice">
+  Acer, Predator, and PredatorSense are trademarks of their respective owners. Their names are referenced strictly to identify compatible hardware and observable software interfaces. PredatorLite is not affiliated with or endorsed by Acer.
+</Aside>
+
+## Clean-Room Source Boundary
+
+The PredatorLite repository retains only factual, observable interface specifications required for interoperability:
+
+- localhost endpoints, Windows service ownership, and TCP/WebSocket packet framing;
+- JSON request/response field names, capability bitmasks, and numeric packet IDs;
+- `root\WMI` class and method names exposed by installed Acer drivers;
+- wire-value mappings confirmed through read-back or public open-source interoperability documentation;
+- physical key scan codes (`0x75` for the PredatorSense launch key on `PHN16-71`), notification payloads, and Windows power-overlay GUIDs.
+
+**Strictly excluded from the repository and Git history:**
+
+- Proprietary Acer source code or decompiled output;
+- Vendor executables, DLLs, drivers, firmware images, or ROMs;
+- Vendor icons, graphics, or branding artwork;
+- Machine-specific AES registry values, runtime JWT keys, serial numbers, or unredacted user diagnostics.
+
+Any local research directory such as `PreySense/` is outside the repository and its Git history and must never be staged or used as a source for contributed code or assets.
+
+## Observable Localhost & Platform Interfaces
+
+PredatorLite reuses Acer components already present on the machine and records missing or denied backends as capability failures rather than elevating or installing vendor software.
+
+| Component | Endpoint / Interface | Role in PredatorLite |
+| --- | --- | --- |
+| `AASSvc` | `127.0.0.1:46933` (TCP) | Acer Agent Service (`AcerCentralService.exe` / `AcerAgentService.exe`); primary command, dynamic capability, lighting, fan, mode, and GPU MUX channel on PredatorSense / NitroSense 5.x |
+| `AcerLightingService` | Routed via `AASSvc` | Required alongside `AASSvc` for keyboard and chassis logo lighting |
+| `ASMSvc` | `127.0.0.1:46753` (TCP) | Ordinary-user Acer System Monitor primary telemetry (CPU/GPU temperature, clock, load, fan RPM) |
+| `AcerCCAgentSvis` | `wss://localhost:4343/` | Local Acer Care Center WebSocket; ordinary-user fallback for the 80% battery charge limit (`BatteryHealthy`) when `BatteryControl` WMI is denied or absent |
+| `AcerQAAgentSvis` | `wss://localhost:5141/` | Optional Quick Access WebSocket for physical performance **Mode key** notifications |
+| `AcerApplicationBaseDriver_Device` | `root\WMI` | Acer ACPI/WMI bridge (`AcerGamingFunction`, `APGeAction`, `BatteryControl`) used by Acer services and WMI fallbacks |
+| `AcerServiceSvc` | `127.0.0.1:15152` (TCP) | Vendor cloud/inventory/update endpoint on 5.x stacks; tracked in service inventory for compatibility only—not a hardware-control channel |
+
+## Protocol Reference by Transport
+
+<Tabs>
+<TabItem label="AASSvc TCP (46933)">
+
+### Packet Framing & Persistent Session
+
+Command frames sent to `127.0.0.1:46933` use a fixed 8-byte header followed by a JSON payload:
+
+```text
+0..3   ASCII "ACER"
+4..7   uint32 little-endian packet ID
+8..n   UTF-8 JSON payload, optionally AES-ECB (PKCS7) encrypted
+```
+
+`AcerServiceClient` holds a serialized persistent TCP connection to `127.0.0.1:46933`. Because `AASSvc` can emit unsolicited event JSON objects (`{"Function":"...","Parameter":{...}}` with no `"request"` or `"result"`) on an open stream, incoming data is split into top-level JSON objects by brace depth: unsolicited events are drained, replies are matched case-insensitively on `"request"` (also accepting `"request": null` on packet `40` when `"result"` is present), and timeouts or I/O errors cleanly reset the socket.
+
+### Packet IDs & Functions
+
+| Packet ID | Purpose |
+| ---: | --- |
+| `0` | Initialization: `Request_Challenge` / `Challenge` auth and `SUPPORT_*` capability queries |
+| `10` | `GET_MONITOR_DATA` telemetry |
+| `20` | `GET_UPDATED_DATA` state queries |
+| `30` | `GET_CONNECTED_DEVICE` lighting device enumeration |
+| `40` | `GET_LIGHTING_EFFECT_CAPABILITY` lighting effect capabilities |
+| `100` | `SET_DEVICE_DATA` bounded hardware writes |
+
+- **Dynamic capability queries (`0` / `30` / `40`):** `SUPPORT_OPERATING_MODE_CAPABILITY`, `SUPPORT_FAN_CONTROL`, `SUPPORT_GPU_MODE_CAPABILITY`, `SUPPORT_LCD_OVERDRIVE`, `SUPPORT_KEYBOARD_INFO`, `SUPPORT_AUDIO_MODE`, `GET_CONNECTED_DEVICE`, `GET_LIGHTING_EFFECT_CAPABILITY` (`VERSION` is optional and never gates availability).
+- **Set functions (`100`):** `LIGHTING`, `OPERATING_MODE`, `FAN_CONTROL`, `WIN_KEY`, `STICKY_KEY`, `BOOT_SOUND`, `LCD_OVERDRIVE`, `GPU_MODE`, `PANEL_DFR_MODE`, `SOUND_MODE`, `BACKLIGHT_30S`.
+- **Query functions (`20`):** The set functions above plus `BATTERY_BOOST`. `BACKLIGHT_30S` supplies an ordinary-user fallback for keyboard backlight timeout when `APGeAction` WMI returns `AccessDenied`.
+
+### Operating Modes & GPU Routing Mappings
+
+| Operating mode | Wire value |
+| --- | ---: |
+| Silent | `0x00` |
+| Balanced | `0x01` |
+| Performance | `0x04` |
+| Turbo | `0x05` |
+| Eco | `0x06` |
+
+| GPU `GPU_MODE` value | `SUPPORT_GPU_MODE_CAPABILITY` bit | UI mode | Behavior |
+| ---: | ---: | --- | --- |
+| `0` | Bit 0 (`1`) | Hybrid | Optimus / hybrid routing on models without bit 2 |
+| `1` | Bit 1 (`2`) | Discrete | Direct discrete GPU routing; requires restart |
+| `2` | Bit 2 (`4`) | Hybrid | Advanced Optimus (preferred Hybrid write value when bit 2 is set or mask unavailable, preserving `PHN16-71` behavior) |
+
+### Optional Transport AES & Per-Connection JWT Auth
+
+1. **AES resolution order** (applies across packet IDs `0`, `10`, `20`, `30`, `40`, `100`):
+   - Check `HKLM\SOFTWARE\OEM\AcerAgentService` (64-bit registry view first, then 32-bit `WOW6432Node`): `SupportAES = 0` starts in plaintext; non-zero `SupportAES` reads the adjacent 16/24/32-byte ASCII `AESkey` (falling back to `HKCU\Software\Acer\XSense\AESkey`).
+   - If `HKLM\...\SupportAES` is absent, check legacy `HKCU\Software\Acer\XSense\AESkey` (preserving `PHN16-71` behavior); otherwise start in plaintext.
+   - If an encrypted request fails decryption or JSON parsing because the running service speaks plaintext, reset the socket, retry once in plaintext, and latch plaintext for the session on success.
+2. **PredatorSense 5.1+ `PacketId = 0` authentication:**
+   - Starts unauthenticated so legacy non-auth builds (`PHN16-71` V1.20) incur zero extra round trips.
+   - If a command returns `result = "5"`, `AcerAgentAuth` runs `Request_Challenge` -> receives `Nonce` and `Expire` -> derives an 18-character HS256 signing key at runtime from `HKLM\HARDWARE\DESCRIPTION\System\BIOS\SystemProductName` (fallback `Win32_ComputerSystem.Model`) and local wall-clock `((Hour + 21) * Day)` -> signs `{iat, exp, nonce}` -> sends `Challenge` and verifies `{"request":"Challenge","result":"0"}` -> latches authenticated mode and replays the rejected request once on that socket, renewing before `Expire` or reconnect.
+
+</TabItem>
+<TabItem label="RGB Lighting (46933)">
+
+### Code Path & Transport
+
+Keyboard and optional chassis logo lighting flow strictly through `AASSvc` (`127.0.0.1:46933`) routed via `AcerLightingService`:
+
+```text
+LightingPage / HomePage
+  -> MainViewModel.ApplyLightingAsync
+  -> IPredatorPlatform.SetLightingAsync
+  -> LightingPayloadFactory
+  -> AcerServiceClient.SetAsync
+  -> AASSvc packet 100, Function="LIGHTING"
+```
+
+If lighting cannot be probed through `AASSvc` / `AcerLightingService`, PredatorLite marks lighting unsupported and performs no fallback hardware write.
+
+### Dynamic Topology & Optional Logo Detection
+
+- **Keyboard layout (`SUPPORT_KEYBOARD_INFO` & `GET_CONNECTED_DEVICE`):**
+  - `keyboard_led_type`: `0` = per-key RGB, `1` = single-zone/monochrome, `3` = 3-zone, `4` = 4-zone RGB; `keyboard_backlight_color_control` / `backlight_color_control`: `0` = none, `1` = fixed-color, `2` = RGB.
+  - `GET_CONNECTED_DEVICE` enumerates devices (`device_type = 5` identifies the keyboard) and their `vector_of_modes` (`DIRECT.maximum_number_of_colors == 4` confirms 4-zone RGB, whereas `> 4` or `keyboard_led_type == 0` identifies per-key USB HID keyboards such as `PH16-73` and `PT14-52T`).
+- **Optional chassis logo (`device: 4`):**
+  - Probed via packet `20` `{"Function":"LIGHTING","Parameter":{"device":4}}` and non-keyboard `GET_CONNECTED_DEVICE` entries.
+  - When `LogoLightingAvailable` is `false`, the logo toggle is disabled and `SetLightingAsync` sends only the keyboard payload instead of failing the apply. On models with a supported logo LED (such as `PHN16-71`), both keyboard and logo payloads are sent and verified.
+
+### Supported Keyboard Effects & Payload Bounds
+
+| UI mode | Acer effect | `subindex."1"` | `subindex."2"` |
+| --- | --- | --- | --- |
+| Static | `STATIC` | `STATIC` | `STATIC` |
+| Breathing | `BREATHING` | `BREATHING` | `BREATHING` |
+| Neon | `NEON` | `NEON` | `NEON` |
+| Wave | `WAVE` | `WAVE` | `NEON` |
+| Ripple | `SHIFTING` | `SHIFTING` | `STATIC` |
+| Zoom | `ZOOM` | `ZOOM` | `STATIC` |
+| Snake / Meteor | `METEOR` | `METEOR` | `STATIC` |
+| Disco / Twinkling | `TWINKLING` | `TWINKLING` | `BREATHING` |
+
+- **Dynamic keyboard effects:** `device: 0`, `duration: 3`, `colortype: 1`, brightness `1..5`, speed `1..5`, one normalized `#RRGGBB` primary color, direction `1..4`.
+- **Four-zone static:** `device: 1` with an `LEDs` array of exactly four normalized `#RRGGBB` colors.
+- **Chassis logo:** `device: 4`; disabling the logo sends brightness `0`.
+
+</TabItem>
+<TabItem label="WMI, Care Center & Input">
+
+### Acer WMI (`root\WMI`)
+
+| WMI class | PredatorLite use |
+| --- | --- |
+| `AcerGamingFunction` | Operating-mode fallback (`SetGamingMiscSetting`), fan behavior/speed fallback, temperature/fan reads, LCD-overdrive fallback |
+| `APGeAction` | Keyboard backlight timeout query/write |
+| `BatteryControl` | 80% battery charge-limit query/write |
+
+On Windows 11 with modern Acer DCH drivers, `root\WMI` dynamic data-block ACLs commonly return `AccessDenied` (`0x80041003`) to ordinary `asInvoker` processes. PredatorLite never elevates for WMI; it records per-class probe results in diagnostics and falls back to ordinary-user service endpoints (`AASSvc` `BACKLIGHT_30S` on port `46933` and `AcerCCAgentSvis` on port `4343`).
+
+### Acer Care Center (`wss://localhost:4343/`)
+
+When `BatteryControl` WMI is unavailable or denied, `AcerCareCenterClient` controls the 80% battery charge limit over `AcerCCAgentSvis`:
+
+- Uses self-signed localhost TLS validation and the AES-128-ECB localhost handshake (`Question = "AcerCareCenterFunctionalityTests_HandshakingQuestion"`).
+- Queries state via `{"PacketType":2,"Version":1,"Session":"<guid>","Command":"BatteryHealthy","Action":"Get"}` and interprets `PacketType = 3` `Result.Value`: `0` = Optimized 80% (`true`), `1` = Full 100% (`false`), `2` = Adaptive (`false`).
+- Updates state via `Action = "Set"` with inverted `Param1` (`0` = enable 80% limit, `1` = Full 100%) followed by mandatory `Get` read-back verification. Unsolicited frames with mismatched `Session` IDs are skipped, and `PacketType = 9` error replies fail cleanly.
+
+### Quick Access (`wss://localhost:5141/`) & Dedicated Keys
+
+- **Physical performance Mode key:** `QuickAccessModeKeySource` connects to `AcerQAAgentSvis` on `wss://localhost:5141/` using fixed localhost interoperability handshake constants and subscribes to `FunctionQuery` / `KeyEvent` notifications. If `AcerQAAgentSvis` is absent, UI controls and `Ctrl+Alt+F12` continue working normally.
+- **PredatorSense launch key:** Delivered as standard keyboard input (scan code `0x75` on `PHN16-71`), not Quick Access. While PredatorLite is running, its low-level keyboard listener consumes physical press/release transitions and toggles the main window once on key release, ignoring injected and Unicode events. PredatorLite never installs a system launcher and cannot cold-start from this key after exit.
+
+</TabItem>
+</Tabs>
+
+## Fixed Protocol Constants vs. Runtime Secrets
+
+<Aside type="tip" title="Clear separation of constants and secrets">
+  Shared localhost protocol constants are fundamentally different from machine-local secrets.
+</Aside>
+
+- **Fixed localhost interoperability constants:** The handshake strings and fixed AES-128-ECB keys used by `QuickAccessModeKeySource` (`wss://localhost:5141/`) and `AcerCareCenterClient` (`wss://localhost:4343/`) are static constants defined by the localhost vendor WebSocket protocol. They are not user account credentials and not machine-specific secrets.
+- **Machine-local keys & ephemeral tokens (never persisted or logged):** Registry `AESkey` values (`HKLM\SOFTWARE\OEM\AcerAgentService\AESkey` and `HKCU\Software\Acer\XSense\AESkey`), runtime-derived `PacketId = 0` HS256 JWT signing keys, and challenge tokens are read or derived solely in memory, zeroed after signing, and **never** committed, logged, or included in diagnostic ZIP exports (diagnostics emit metadata-only status: presence, `SupportAES` state, and character length).
+
+## Public Open-Source Interoperability Provenance
+
+Generic-profile (`acer-generic-unverified`) PredatorSense 5.x compatibility features rely strictly on observable wire specifications cross-verified across public open-source repositories:
+
+| Open-source project | Observable interface facts cross-verified |
+| --- | --- |
+| [`Hadisovic/PredatorControl`](https://github.com/Hadisovic/PredatorControl) | `AASSvc` (`127.0.0.1:46933`) persistent TCP lifecycle, `PacketId = 0` `Request_Challenge` / `Challenge` HS256 JWT auth & synthetic golden vectors, `SUPPORT_*` capability parsing, and `GPU_MODE` `0`/`1`/`2` bitmask (`1`/`2`/`4`) mapping |
+| [`canerztk8/NitroLite`](https://github.com/canerztk8/NitroLite) | `AASSvc` persistent framing & unsolicited-event draining, `PacketId = 0`/`30`/`40` dynamic capability queries, `HKLM\SOFTWARE\OEM\AcerAgentService` (`SupportAES`/`AESkey`) layout, `BACKLIGHT_30S` fallback, `GET_CONNECTED_DEVICE` lighting capabilities, and `AcerCCAgentSvis` (`wss://localhost:4343/`) `BatteryHealthy` protocol |
+| [`derenma/acer_control`](https://github.com/derenma/acer_control) | Service/port ownership (`AASSvc` on `46933` vs. `AcerServiceSvc` cloud/inventory endpoint on `15152`) and `FAN_CONTROL` `custom_fan_data` round-trip semantics |
+| [`qzh200/Viper`](https://github.com/qzh200/Viper) | `PacketId` constants, result codes (`"0"`/`"3"`/`"4"`), `GPU_MODE` `0`/`1`/`2`, per-device `LIGHTING` queries (`device: 4`), and `GET_CONNECTED_DEVICE` (`device_type = 5`) |
+| [`0x7375646F/Linuwu-Sense#158`](https://github.com/0x7375646F/Linuwu-Sense/pull/158) & [`PXDiv/Div-Acer-Manager-Max#235`](https://github.com/PXDiv/Div-Acer-Manager-Max/issues/235) | Community hardware observations on `Predator PH16-73` (BIOS `V1.53`) confirming ACPI/WMI hardware support alongside per-key USB HID lighting devices (`05AF:667A`, `0D62:A20A`, `0D62:A00A`) rather than 4-zone EC WMI |
+
+These clean-room generic-profile implementations are verified by unit tests against documented wire contracts. They do **not** constitute physical validation on unlisted models such as `PH16-73` or `PT14-52T` until confirmed on physical hardware.
+
+## Centralized Platform Code & Canonical Docs
+
+All Acer protocol identifiers and clients are isolated inside `src/PredatorLite.Platform.Windows/Acer/` (`AcerProtocol.cs`, `AcerServiceClient.cs`, `AcerAgentAuth.cs`, `AcerAesConfig.cs`, `AcerSystemMonitorClient.cs`, `AcerCareCenterClient.cs`, `AcerWmiClient.cs`, `LightingPayloadFactory.cs`) and never scattered into Core or XAML code-behind.
+
+For the raw canonical specification files maintained in the repository, see:
+
+- [`docs/protocol-provenance.md`](https://github.com/XYZ1024-alt/PredatorLite/blob/main/docs/protocol-provenance.md)
+- [`docs/acer_wmi_documentation.md`](https://github.com/XYZ1024-alt/PredatorLite/blob/main/docs/acer_wmi_documentation.md)
+- [`docs/acer_service_rgb.md`](https://github.com/XYZ1024-alt/PredatorLite/blob/main/docs/acer_service_rgb.md)
+- [`docs/service_dependencies.md`](https://github.com/XYZ1024-alt/PredatorLite/blob/main/docs/service_dependencies.md)
+
+<CardGrid>
+  <LinkCard
+    title="Hardware Safety Boundary"
+    description="Capability gates, allowed controls, FanGuard invariants, and excluded paths."
+    href="/PredatorLite/safety/hardware-safety/"
+  />
+  <LinkCard
+    title="Acer Services Guide"
+    description="Practical overview of required Acer services and optional conflict management."
+    href="/PredatorLite/features/acer-services/"
+  />
+</CardGrid>

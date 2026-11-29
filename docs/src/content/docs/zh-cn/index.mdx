@@ -1,0 +1,124 @@
+---
+title: 文档首页
+description: 面向 Acer Predator 设备的轻量、普通用户权限、安全优先 Windows 11 24H2 WinUI 3 控制工具文档。
+template: splash
+---
+
+import LandingHero from '../../../components/LandingHero.astro';
+import SpecStrip from '../../../components/SpecStrip.astro';
+import FeatureMatrix from '../../../components/FeatureMatrix.astro';
+import DocsDirectory from '../../../components/DocsDirectory.astro';
+import showcaseImg from '../../../assets/readme-zh-CN.png';
+
+<LandingHero
+  title="PredatorLite"
+  lead="面向 Acer Predator 设备的普通用户级 Windows 11 控制工具。基于 .NET 10 与 WinUI 3 构建，经实时后端能力探测逐项开放硬件控制，不盲写固件。"
+  primaryAction={{ label: '开始使用', href: '/PredatorLite/zh-cn/getting-started/installation/' }}
+  secondaryAction={{ label: 'GitHub Releases', href: 'https://github.com/XYZ1024-alt/PredatorLite/releases', external: true }}
+  image={showcaseImg}
+  imageAlt="PredatorLite 简体中文 WinUI 3 主界面，展示运行模式、风扇控制、电量与实时温度卡片"
+/>
+
+<SpecStrip
+  items={[
+    { value: 'asInvoker', label: '普通用户权限', detail: '主程序与风扇守护无需管理员权限' },
+    { value: '5 s', label: 'FanGuard 超时恢复', detail: '2 s 心跳租约，失联自动恢复 EC 自动风控' },
+    { value: '95 °C', label: '100% 锁定安全端点', detail: 'CPU 与 GPU 曲线强制单调递增且温度缺失兜底' },
+    { value: '0', label: '遥测与广告埋点', detail: '纯本地运行，绝不记录或导出 AES 与 JWT 密钥' },
+  ]}
+/>
+
+<FeatureMatrix
+  eyebrow="核心能力"
+  heading="以硬件安全边界为核心的控制面"
+  lead="每项硬件写入均经过实时能力探测、串行化闸门与结果回读校验。"
+  items={[
+    {
+      index: '01',
+      title: '实时后端能力探测',
+      description: '按控制项探测 AASSvc、Acer WMI、Acer Care Center 与 Windows 显示 API，不凭机型名称放行；无可用后端时自动保持只读。',
+    },
+    {
+      index: '02',
+      title: '运行模式与供电自动化',
+      description: '支持安静、均衡、性能、极速与电池节能模式，同步 Windows 电源叠加层与刷新率自动化；启动及唤醒仅恢复运行模式。',
+    },
+    {
+      index: '03',
+      title: '自定义曲线与风扇守护',
+      description: '提供自动、全速与自定义风扇模式，强制 20–95 °C / 20–100% 单调校验与 95 °C / 100% 安全端点，并由 FanGuard 租约兜底。',
+    },
+    {
+      index: '04',
+      title: '灯光、电池养护与显卡模式',
+      description: '支持四区静态与 8 种动态键盘灯效、按探测启用的机身标志灯、80% 充电上限回读校验，以及需重启确认的混合显卡 / 独显直连切换。',
+    },
+    {
+      index: '05',
+      title: 'HVCI 兼容的普通用户监控',
+      description: '优先读取 ASMSvc 遥测并按需启用受限 GPU/内存监控，全程禁用 CPU/PawnIO/MSR 路径，配合置顶鼠标穿透性能浮窗与系统托盘。',
+    },
+    {
+      index: '06',
+      title: '本地隐私与窄权限辅助',
+      description: '设置与脱敏日志仅存本地；GitHub 版冲突服务管理通过固定白名单与受保护目录校验调用 ElevatedHelper，Store 版完全移除提权程序。',
+    },
+  ]}
+/>
+
+<DocsDirectory
+  eyebrow="文档索引"
+  heading="快速定位所需文档"
+  groups={[
+    {
+      label: '使用指南',
+      items: [
+        {
+          title: '下载与安装',
+          description: 'GitHub 安装程序、ReadyToRun 便携包与 Microsoft Store MSIX 渠道对比及运行库要求。',
+          href: '/PredatorLite/zh-cn/getting-started/installation/',
+        },
+        {
+          title: '兼容性与设备支持',
+          description: '实时后端能力探测授权机制、PHN16-71 参考 Profile、通用 Profile 与只读降级。',
+          href: '/PredatorLite/zh-cn/getting-started/compatibility/',
+        },
+        {
+          title: '快速上手与日常使用',
+          description: '双阶段启动、托盘与性能浮窗、单实例激活、快捷键及供电自动化配置。',
+          href: '/PredatorLite/zh-cn/getting-started/quick-start/',
+        },
+        {
+          title: '风扇控制与安全守护',
+          description: '自动、全速与自定义曲线校验规则、温度缺失保护及 FanGuard 5 s 恢复机制。',
+          href: '/PredatorLite/zh-cn/features/fan-control/',
+        },
+      ],
+    },
+    {
+      label: '安全与架构',
+      items: [
+        {
+          title: '硬件安全边界',
+          description: '写入授权条件、操作串行化闸门、状态回读校验与明确排除的高危操作路径。',
+          href: '/PredatorLite/zh-cn/safety/hardware-safety/',
+        },
+        {
+          title: 'Acer 服务依赖与管理',
+          description: '必需与可选本机 Acer 服务清单，以及 ElevatedHelper 固定白名单备份恢复边界。',
+          href: '/PredatorLite/zh-cn/features/acer-services/',
+        },
+        {
+          title: '隐私与安全策略',
+          description: '零遥测承诺、本地日志与诊断包脱敏规则、AES/JWT 密钥隔离与漏洞上报。',
+          href: '/PredatorLite/zh-cn/safety/privacy-and-security/',
+        },
+        {
+          title: '架构概览',
+          description: '五项目解决方案依赖方向、手动组合根、源生成 JSON 与平衡型 ReadyToRun 发布策略。',
+          href: '/PredatorLite/zh-cn/development/architecture/',
+        },
+      ],
+    },
+  ]}
+/>

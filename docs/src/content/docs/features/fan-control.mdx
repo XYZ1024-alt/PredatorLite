@@ -1,0 +1,101 @@
+---
+title: Fan Control & FanGuard
+description: Auto, Max, and validated Custom fan curves, mandatory 95 °C / 100% thermal safety endpoints, missing-sensor failsafe, and the current-user FanGuard recovery watchdog.
+---
+
+import { Aside, Card, CardGrid, Steps } from '@astrojs/starlight/components';
+
+PredatorLite provides **Auto**, **Max**, and **Custom** fan control on the **Cooling** tab (plus quick **Auto** / **Max** switching on **Home**). Because manual fan overrides can risk overheating if software freezes or crashes, `Max` and `Custom` modes are hard-gated by strict curve validation and an independent current-user recovery watchdog (`PredatorLite.FanGuard.exe`).
+
+## Fan Modes
+
+<CardGrid>
+<Card title="Auto" icon="approve-check">
+
+Hands control back to Acer's embedded controller (EC). Requires no watchdog; switching to **Auto** cleanly stops `FanGuard` if it was running.
+
+</Card>
+<Card title="Max" icon="rocket">
+
+Runs fans at maximum cooling for short-term thermal loads. Requires a live `FanGuard` handshake and active platform write lease before the write is sent.
+
+</Card>
+<Card title="Custom" icon="setting">
+
+Continuously evaluates independent CPU and GPU curves against live temperatures. Blocked in **Silent** and **Eco** operating modes; requires a validated curve and active `FanGuard` lease.
+
+</Card>
+</CardGrid>
+
+- **Transports:** `AASSvc` (`127.0.0.1:46933`, `FAN_CONTROL`) is primary, dynamically honoring fan names, indices, and speed bounds reported by `SUPPORT_FAN_CONTROL` while respecting PredatorLite's safety floors. Documented `AcerGamingFunction` WMI serves as fallback when accessible.
+- **Failure rollback:** If applying `Max` or `Custom` fails or cannot be verified, `PredatorPlatform` immediately restores **Auto** fan control.
+
+## Custom Fan Curve Rules
+
+The **Cooling** page renders an interactive vector preview chart (with a live temperature marker) alongside compact editors for the **CPU** and **GPU** channels.
+
+Every curve is validated by `FanCurveEngine` before **Enable custom curve** can run:
+
+| Rule | Enforced Invariant |
+| --- | --- |
+| **Minimum points** | At least **2 points** per channel (default curve ships 8 points from `40 °C / 25%` to `95 °C / 100%`). |
+| **Temperature bounds** | Every point must be between **`20 °C` and `95 °C`**. |
+| **Strictly increasing temperature** | Each point's temperature must be strictly greater than the preceding point. |
+| **Speed bounds** | Every point's fan speed must be between **`20%` and `100%`** (clamped to the minimum speed floor). |
+| **Non-decreasing speed** | Fan speed cannot decrease as temperature rises (`speed[i] ≥ speed[i - 1]`). |
+| **Mandatory safety endpoint** | The final point on **both** CPU and GPU curves is locked at **`95 °C / 100%`** in the UI and rejected by validation if altered. |
+
+### Default Curve Baseline
+
+| Point | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 (Locked) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **Temperature (°C)** | 40 | 50 | 60 | 70 | 80 | 85 | 90 | **95** |
+| **Speed (%)** | 25 | 30 | 40 | 55 | 70 | 82 | 92 | **100** |
+
+### Runtime Evaluation & Failsafes
+
+- **Immutable active curve:** Editing points in the **Cooling** UI updates only your draft and shows inline validation feedback. Runtime fan targets remain on the last validated curve until you click **Enable custom curve**.
+- **Linear interpolation with thermal ceiling:** Between adjacent points, PredatorLite linearly interpolates target speed. At or above **`95 °C`**, runtime evaluation unconditionally forces **`100%`** fan speed.
+- **Missing temperature sensor failsafe:** If either the CPU or GPU temperature sensor becomes unavailable while **Custom** mode is active, PredatorLite treats the missing temperature as **`95 °C`** and commands **`100%`** speed on that channel rather than letting fan speed drop silently.
+- **Write throttling:** Custom mode polls on the active telemetry cadence (`2 s`) and sends a new hardware write when CPU or GPU target speed changes by at least `2%` or at least `10` seconds have elapsed since the previous write.
+
+<Aside type="caution" title="Silent & Eco Compatibility">
+
+`Custom` fan curves cannot be enabled while the laptop is in **Silent** or **Eco** operating mode. Conversely, switching from **Balanced**/**Performance**/**Turbo** into **Silent** or **Eco** while a custom curve is active automatically restores **Auto** fan control and stops `FanGuard` first.
+
+</Aside>
+
+## FanGuard Watchdog & 5-Second Recovery Lease
+
+`PredatorLite.FanGuard.exe` is an independent **current-user** companion process (included in both GitHub and Microsoft Store builds; never elevated) designed to prevent stuck manual fan speeds if the main app crashes, hangs, or is terminated forcefully.
+
+<Steps>
+
+1. **Launch & isolated pipe handshake:** Before sending a `Max` or `Custom` command, `PredatorLite` starts `PredatorLite.FanGuard.exe` with a unique per-session named pipe restricted to the current Windows user (`PipeOptions.CurrentUserOnly`) and waits for the `READY` handshake.
+2. **Platform lease enforcement:** `PredatorPlatform` requires an active `IFanGuardWriteLease` before executing any `Max` or `Custom` write, and re-checks lease validity after the write completes. If `FanGuard` fails to start or loses its lease mid-write, the override is rejected or immediately rolled back to **Auto**.
+3. **2-second heartbeat:** While `Max` or `Custom` is active, the main app sends a `PING` heartbeat over the pipe every **2 seconds**.
+4. **5-second automatic recovery:** `FanGuard` immediately restores **Auto** fan control (retrying up to 3 times via `AASSvc` with mode read-back verification, falling back to Acer WMI) if any of the following happen:
+   - No `PING` heartbeat arrives within **5 seconds**;
+   - The parent `PredatorLite` process exits (normally or via crash / Task Manager termination);
+   - The named pipe disconnects unexpectedly;
+   - PredatorLite sends `STOP` during normal shutdown or when switching back to **Auto**.
+
+</Steps>
+
+## Shutdown Ownership Rule
+
+PredatorLite tracks whether **this** running process actually established `Max` or `Custom` fan control (`_fanWriteOwned`):
+
+- **When PredatorLite established `Max` or `Custom`:** Closing PredatorLite sends `STOP` to `FanGuard` and restores **Auto** fan control cleanly during shutdown.
+- **When another utility set fans before PredatorLite launched:** Closing PredatorLite does **not** overwrite a pre-existing fan state that this process did not own.
+
+<Aside type="note" title="No Fan Replay on Startup">
+
+Even if you previously applied `Max` or `Custom` before closing the app, PredatorLite **never** replays fan overrides automatically on the next startup. Your custom curve points are saved in `%LocalAppData%\PredatorLite\settings.json` so you can re-enable them explicitly when needed.
+
+</Aside>
+
+## Related Guides
+
+- [Operating Modes](../operating-modes/) — How `Silent` and `Eco` coordinate with `Auto` fan fallback.
+- [Hardware Safety](../../safety/hardware-safety/) — Complete thermal safety invariants and excluded write paths.

@@ -1,0 +1,163 @@
+---
+title: Hardware Safety Boundary
+description: Live capability-gated write authorization, command serialization, FanGuard recovery invariants, and explicitly excluded write paths in PredatorLite.
+---
+
+import { Aside, Badge, Card, CardGrid, LinkCard } from '@astrojs/starlight/components';
+
+PredatorLite is an independent, unofficial Windows 11 control utility for Acer Predator devices. Because hardware control carries real thermal, power, and stability risks, every write path in PredatorLite is constrained by live capability probes, strict serialization, read-back verification, and automatic failure recovery.
+
+<Aside type="caution" title="Unofficial hardware utility">
+  PredatorLite is not affiliated with or endorsed by Acer. Review these safety boundaries and [compatibility notes](../../getting-started/compatibility/) before exercising hardware-write controls on unvalidated models or BIOS versions.
+</Aside>
+
+## Backend-Based Write Authorization
+
+Hardware writes are authorized by a **live backend capability probe** on the current machine—never by a Predator marketing-family name match alone. A matching Acer Windows service or WMI class by itself never grants write authorization; the actual probe must succeed on the running device.
+
+Every hardware write requires both of the following conditions:
+
+1. The corresponding `AASSvc` / AcerService, Acer WMI, Acer Care Center (`wss://localhost:4343/`), or Windows display capability has been probed successfully on the current device.
+2. The operation remains strictly within the control profile's bounded values, transport policy, and safety invariants.
+
+### Profile Catalog vs. Generic Fallback
+
+| Profile ID | Manufacturer aliases | Model | BIOS | Status |
+| --- | --- | --- | --- | --- |
+| `acer-predator-phn16-71-v1.20` | `Acer`, `Acer Incorporated` | `Predator PHN16-71` | `V1.20` | <Badge text="Validated reference" variant="success" /> |
+| `acer-generic-unverified` | Any other identity | `*` | `*` | <Badge text="Live probe fallback" variant="note" /> |
+
+- **Validated reference profile (`acer-predator-phn16-71-v1.20`):** Documents hardware that has been fully validated end-to-end on Windows 11 24H2 (build 26100+) x64 for diagnostics, regression testing, and PredatorLite's "fully tested" support claim.
+- **Generic profile (`acer-generic-unverified`):** Every other device identity resolves to this profile, which exposes the same control surface under the exact same live backend probes, bounded value policies, read-back checks, and FanGuard requirements. Any control whose probe fails stays disabled and read-only.
+
+### Ordinary-User Read-Only Telemetry
+
+Read-only CPU and GPU telemetry uses the ordinary-user Acer System Monitor socket (`ASMSvc`) on `127.0.0.1:46753`. When extended telemetry is needed (on the Monitor page, OSD, or during Custom fan curves), `LibreHardwareMonitorLib` is strictly restricted to **GPU and memory sensors only**. Its CPU backend remains permanently disabled so PredatorLite never requires a PawnIO ACL change, an elevated telemetry broker, or a new privileged kernel service, and works cleanly under Windows Memory Integrity (HVCI).
+
+## Allowed Controls and Verification Policy
+
+Profile authorization never bypasses live capability probing. A control remains unavailable whenever its backend, function probe, or read-back requirement is unsatisfied.
+
+| Control | Bounded values | Primary transport & fallback | Verification & recovery |
+| --- | --- | --- | --- |
+| **Operating mode** | `Silent`, `Balanced`, `Performance`, `Turbo`, `Eco` | `AASSvc` / AcerService; verified WMI fallback (`AcerGamingFunction`) | AcerService or WMI read-back; a freshly observed matching startup state sends zero Acer writes |
+| **Fan mode** | `Auto`, `Max`, `Custom` (`20–100%`) | `AASSvc` / AcerService; documented WMI fallback | Active FanGuard lease required for `Max` / `Custom`; mode read-back where available; failed bounded writes restore `Auto` |
+| **Graphics routing** | `Discrete` direct (`1`), `Hybrid` (`2` Advanced Optimus or `0` Optimus per `SUPPORT_GPU_MODE_CAPABILITY` bitmask) | `AASSvc` / AcerService only (no WMI or BIOS fallback) | Exact wire-value read-back; confirmed changes report reboot required |
+| **Battery health** | `80%` charge limit on/off | `root\WMI` `BatteryControl`; ordinary-user `AcerCareCenter` (`wss://localhost:4343/`) fallback | Status read-back via WMI or Care Center `BatteryHealthy` `Get` |
+| **Keyboard & logo lighting** | Documented effects, normalized `#RRGGBB` colors, brightness `1–5`, speed `1–5`, direction `1–4` | `AASSvc` / AcerService (`AcerLightingService`) | Keyboard write required; optional `device: 4` chassis logo write gated by live capability probe (both required and verified when supported, as on `PHN16-71`) |
+| **Device switches** | Individually probed writable functions only | `AASSvc` / AcerService (including `BACKLIGHT_30S` fallback) or documented WMI (`APGeAction`) | Function-specific read-back where available; unsupported switches remain read-only |
+| **Display refresh rate** | Modes enumerated by the active Windows display | Windows display API | Current-rate read-back; LCD Overdrive failure attempts refresh-rate rollback |
+
+## Serialization and Failure-State Preservation
+
+Every hardware action travels through a single architectural boundary (`MainViewModel` -> `IPredatorPlatform` -> `PredatorPlatform`) with consistent guarantees:
+
+<CardGrid>
+<Card title="Serialized execution" icon="approve-check">
+
+`MainViewModel._hardwareGate` serializes user workflows, power automation, and startup/resume restoration, while `PredatorPlatform._operationGate` additionally serializes operating-mode, fan, and GPU-MUX Acer operations so requests cannot overlap on the transport.
+
+</Card>
+<Card title="Bounded wire commands" icon="setting">
+
+The UI cannot send arbitrary packet IDs, WMI methods, or raw payloads. Each command maps to a fixed, bounded function with validated parameters.
+
+</Card>
+<Card title="Read-back verification" icon="magnifier">
+
+Success is reported from verified hardware read-back (or an explicit transport acknowledgment where the device exposes no query endpoint). Partial multi-step writes are never reported as full success.
+
+</Card>
+<Card title="State preservation on failure" icon="warning">
+
+When a probe fails, a backend rejects a command, or read-back disagrees, PredatorLite preserves the previous visible and persisted state and surfaces a clear error notice.
+
+</Card>
+</CardGrid>
+
+## Minimal Automatic Operating-Mode Restoration
+
+Automatic hardware restoration is deliberately narrow. PredatorLite **never** replays fan modes, custom fan curves, RGB lighting, GPU routing, battery charge limits, or device settings at startup or after sleep.
+
+Only a single **operating mode** may be restored on:
+
+- primary-instance startup;
+- user-enabled AC/battery power automation transitions;
+- registered Windows resume (`PBT_APMRESUMEAUTOMATIC`), even while the main window is hidden in the tray.
+
+Restoration follows strict guardrails:
+
+- **Target selection:** Restores the last successfully selected non-Eco mode (`LastAcMode`), except that enabled battery automation selects `Eco` while on battery power. If power state is unknown while battery automation is enabled, no write is sent.
+- **No-op on matching hardware state:** If a fresh read shows hardware is already in the target mode, PredatorLite sends **no Acer write** and only synchronizes the corresponding Windows power overlay.
+- **Coalesced resume handling:** Resume notifications are coalesced and consumed once by the next fresh telemetry snapshot. A simultaneous power transition cannot issue a duplicate operating-mode write or overwrite the saved AC intent with firmware-reset state.
+- **Backend retry deadline:** If the backend is still starting at launch, read-only probes retry within a single cancellation-aware 10-second deadline. Failure leaves the app usable and read-only, with at most one pending restore attempt if the deferred probe later discovers the backend.
+- **Silent/Eco fan safety handoff:** Switching into `Silent` or `Eco` while a `Custom` fan mode is active first restores automatic fan control; failing to verify `Auto` blocks the operating-mode change.
+
+## FanGuard Watchdog and Custom Curve Invariants
+
+Manual fan overrides carry the highest thermal risk. PredatorLite enforces hard mathematical curve bounds and an out-of-process watchdog before leaving EC automatic fan control.
+
+### Custom Fan Curve Rules
+
+- Curve temperature points must be strictly increasing.
+- Fan speed targets must be non-decreasing as temperature rises.
+- All speeds are clamped to **`20–100%`**.
+- Both CPU and GPU curves must end with a locked **`95 °C / 100%`** safety point.
+- Runtime evaluation always forces **`100%`** at or above **`95 °C`**.
+- If a temperature sensor reading is missing while `Custom` mode is active, PredatorLite treats the missing temperature as **`95 °C`** and forces **`100%`** speed instead of dropping fan speed.
+- Editing curve sliders modifies only an in-memory draft; the active fan loop evaluates an immutable copy of the last validated curve until the user explicitly validates and applies changes.
+
+### FanGuard Watchdog Ownership
+
+- `Auto` fan mode requires no watchdog.
+- `Max` and `Custom` modes **cannot** be applied until `PredatorLite.FanGuard.exe` starts as a current-user process, completes a `PipeOptions.CurrentUserOnly` named-pipe handshake (`READY`), and establishes an active platform lease.
+- The main app sends a `PING` heartbeat every **2 seconds**.
+- `FanGuard` restores automatic fan control (via AcerService with WMI fallback, without requiring a profile check) within **5 seconds** whenever:
+  - no heartbeat arrives for 5 seconds;
+  - the parent `PredatorLite.exe` process exits or crashes;
+  - the named pipe disconnects;
+  - the app sends `STOP` during normal shutdown or an explicit switch to `Auto`.
+- Once a lease or heartbeat is lost, `PredatorPlatform` rejects further `Custom` writes.
+- **Process ownership rule:** Normal app shutdown restores `Auto` only if this PredatorLite process successfully established `Max` or `Custom`; it does not overwrite a manual fan mode that was already active before launch.
+- Recovery failures are always logged and never reported as verified success.
+
+## Explicitly Excluded Write Paths
+
+<Aside type="danger" title="Out-of-scope and forbidden hardware operations">
+  PredatorLite will never add write paths that destabilize firmware, violate Windows security boundaries, or risk permanent hardware damage. Pull requests introducing any of the following are out of scope.
+</Aside>
+
+- **iGPU-only or Endurance routing modes** and **disabling display adapters** in Windows.
+- **CPU or GPU overclocking** and **undervolting**.
+- **PL1/PL2 or arbitrary power-limit modification**.
+- **PawnIO, IntelMSR, or arbitrary Embedded Controller (EC) register access**.
+- **NVAPI write paths**.
+- **BIOS or vBIOS writes, flashing tools, or vendor firmware/ROM distribution**.
+- **Broadening the elevated helper:** `PredatorLite.ElevatedHelper.exe` (GitHub builds only) has zero hardware-protocol dependencies and is strictly locked to `disable` / `restore` on its fixed conflict-service allowlist and `%ProgramData%\PredatorLite\service-backup.json`. See [Privacy & Security](../privacy-and-security/) for the full privilege boundary.
+
+## Validating a New Reference Profile
+
+Because unlisted hardware already works through `acer-generic-unverified` and live backend probes, promoting a device into the reference catalog is reserved for hardware with complete, independently verified evidence—exact manufacturer aliases, model, BIOS, OS/build metadata, per-control captures, read-back samples, failure/partial-write tests, FanGuard recovery tests, manual on-device validation, and independent review.
+
+<CardGrid>
+  <LinkCard
+    title="Protocol Provenance & Interfaces"
+    description="Observable AcerService, WMI, Care Center, Quick Access, and RGB contracts."
+    href="/PredatorLite/safety/protocol-provenance/"
+  />
+  <LinkCard
+    title="Privacy & Security"
+    description="Secret redaction, local storage, ElevatedHelper boundaries, and vulnerability reporting."
+    href="/PredatorLite/safety/privacy-and-security/"
+  />
+  <LinkCard
+    title="Fan Control Guide"
+    description="Day-to-day usage of Auto, Max, Custom curves, and FanGuard status indicators."
+    href="/PredatorLite/features/fan-control/"
+  />
+  <LinkCard
+    title="Proposing a Reference Profile"
+    description="Step-by-step hardware profile contribution process and evidence template."
+    href="/PredatorLite/development/contributing/#proposing-a-validated-reference-hardware-profile"
+  />
+</CardGrid>

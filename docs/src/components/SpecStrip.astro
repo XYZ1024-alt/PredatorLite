@@ -1,0 +1,26 @@
+---
+interface SpecItem {
+  value: string;
+  label: string;
+  detail?: string;
+}
+
+interface Props {
+  items: SpecItem[];
+}
+
+const { items } = Astro.props;
+const colCount = items.length === 3 ? '3' : '4';
+---
+
+<div class="not-content pl-spec-strip">
+  <dl class="pl-spec-grid" data-cols={colCount}>
+    {items.map((item) => (
+      <div class="pl-spec-cell">
+        <dt class="pl-spec-label">{item.label}</dt>
+        <dd class="pl-spec-value">{item.value}</dd>
+        {item.detail && <dd class="pl-spec-detail">{item.detail}</dd>}
+      </div>
+    ))}
+  </dl>
+</div>

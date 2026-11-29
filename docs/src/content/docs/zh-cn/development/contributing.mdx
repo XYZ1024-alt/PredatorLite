@@ -1,0 +1,146 @@
+---
+title: 参与贡献与硬件 Profile 提案
+description: PredatorLite 贡献流程、代码与 XAML/双语本地化规范、Pull Request 核查清单以及提交新参考硬件 Profile 验证证据的完整指南。
+---
+
+import { Aside, CardGrid, LinkCard, Steps, TabItem, Tabs } from '@astrojs/starlight/components';
+
+PredatorLite 直接控制真实笔记本硬件。在所有贡献评审中，**正确性、故障恢复能力与协议来源清晰度始终优先于功能广度**。
+
+## 贡献基本原则
+
+开始编写改动前，请务必确认以下前提：
+
+- 先检索已有 Issue 与 PR，保持每个 Pull Request 目标单一、变更聚焦。
+- 修改任何硬件相关路径前，必须先通读[硬件安全边界](../../safety/hardware-safety/)与[协议来源与平台接口](../../safety/protocol-provenance/)。
+- 安全漏洞必须遵循[隐私与安全策略](../../safety/privacy-and-security/)中的私下上报流程，切勿提交公开 Issue。
+- 提交贡献即表示该内容为你本人原创（或你拥有合法提交权），并同意按仓库 **MIT 许可证**授权。
+
+<Aside type="danger" title="严禁提交的专有与敏感材料">
+  切勿在 Issue、PR 或提交历史中附带任何 Acer 源码、反编译产物、可执行文件、驱动、固件、ROM 镜像、厂商视觉素材、设备序列号、本机 AES 密钥或未脱敏诊断文件。本地忽略的研究目录 `PreySense/` 严禁作为任何贡献代码或素材的来源。
+</Aside>
+
+## 编码、XAML 与双语本地化规范
+
+仓库根目录的 [`.editorconfig`](https://github.com/XYZ1024-alt/PredatorLite/blob/main/.editorconfig) 与 [`Directory.Build.props`](https://github.com/XYZ1024-alt/PredatorLite/blob/main/Directory.Build.props) 强制执行统一的编码质量标准，所有警告、分析器违例与 NuGet 漏洞审计发现（`NU1901`–`NU1904`）均会直接导致构建失败。
+
+<Tabs>
+<TabItem label="C# 与平台层约定">
+
+- **文件格式：** UTF-8 编码、LF 换行、文件末尾保留换行符、使用空格缩进（C# 为 4 空格；XAML/XML/项目文件/YAML 为 2 空格）。
+- **语言风格：** 使用文件作用域命名空间（file-scoped namespace）、启用可空引用类型（`Nullable=enable`）与隐式 using，并遵循项目既有显式局部类型风格。
+- **命名约定：** 类型与公共成员使用 `PascalCase`，参数、局部变量与私有字段使用 `camelCase`，接口统一以 `I` 为前缀。
+- **异步与资源释放：** 异步方法带 `Async` 后缀、传播 `CancellationToken`、保证确定性释放；非 UI 平台与类库代码调用 `ConfigureAwait(false)`。
+- **序列化上下文：** 变更可序列化模型时，须同步更新对应的源生成 `System.Text.Json` 上下文（Core、App 诊断、AcerService、Care Center、Quick Access 或 ElevatedHelper）。
+- **依赖克制：** 优先复用现有抽象与协议编解码器，非必要不引入新第三方依赖。
+
+</TabItem>
+<TabItem label="WinUI / XAML 与双语本地化">
+
+- **MVVM 边界：** ViewModel 使用 `CommunityToolkit.Mvvm` 的 `[ObservableProperty]` 与 `[RelayCommand]`；页面 code-behind 仅限 UI 事件处理、惰性导航或编译绑定所需辅助，绝不直接编写硬件协议代码。
+- **XAML 绑定与无障碍：** 优先采用编译绑定 `{x:Bind ..., Mode=OneWay}`、`{StaticResource ...}`（本地化字符串/样式）与 `{ThemeResource ...}`（主题感知画刷）；所有交互控件必须设置明确的 Automation 名称与 AutomationId。
+- **视图配对：** 每个 XAML 视图必须与其 `.xaml.cs` 成对维护。
+- **双语同步（必需）：** 所有新增或修改的可复用界面文本，必须使用**完全相同的键名（Key）**同步维护在两份资源文件中：
+  - `src/PredatorLite.App/Resources/Strings.enUS.xaml`
+  - `src/PredatorLite.App/Resources/Strings.zhCN.xaml`
+
+</TabItem>
+<TabItem label="单元测试规范">
+
+- 测试框架为 **xUnit**，测试文件统一命名为 `<Subject>Tests.cs`，测试方法名清晰描述预期行为（例如 `MissingSafetyEndpointIsRejected`）。
+- 凡改动安全不变量、协议编解码/解析路径、能力探测门控、设置持久化、启动恢复策略或伴生进程白名单/恢复逻辑，均须补充针对性单元测试。
+- UI 变更须在本地完成 XAML 编译、`build\ui-tests.ps1` 自动化检查以及 [`docs/manual-testing.md`](https://github.com/XYZ1024-alt/PredatorLite/blob/main/docs/manual-testing.md) 中适用的手动验证并附截图。
+
+</TabItem>
+</Tabs>
+
+## Pull Request 核查清单
+
+PR 标题请使用祈使句 Conventional Commit 风格（如 `feat(platform): ...`、`fix(app): ...`、`test: ...`、`refactor(app): ...`）。提交前请核对：
+
+<Steps>
+
+1. **运行完整本地校验**
+   按[构建、测试与发布](../building-and-testing/)执行 `restore`、依赖审计、Release `build`、`dotnet format --verify-no-changes`、`test` 与 BenchmarkDotNet `Dry` 烟雾测试；如改动发布/版本脚本或性能敏感路径，补跑对应专项脚本。
+
+2. **核查硬件与安全回归**
+   确认新增或变更的硬件 setter 已显式评估 `_hardwareGate` / `_operationGate` 并发边界，具备能力探测门控、有界参数校验、回读验证与失败保留原状态逻辑；禁止引入任何被排除的高风险写入路径。
+
+3. **在 PR 描述中写明全部关键信息**
+   - 用户可见行为变更与交互说明（可见 UI 改动附深/浅色或双语截图）
+   - 硬件控制面与安全边界影响评估
+   - 已运行的自动化检查命令与结果
+   - 已完成的手动测试项
+   - 若涉及硬件写入测试，明确列出实际验证的机型与 BIOS 版本
+   - 若新增互操作协议事实，附上可验证的协议溯源说明
+
+</Steps>
+
+## 提交新参考硬件 Profile 提案
+
+PredatorLite 的硬件写入由**实时后端能力探测**决定，未列入参考目录的 Acer 设备会自动回退至通用 Profile（`acer-generic-unverified`）并开放相同控制面。因此，提交新参考 Profile 的目的不是“解锁写入”，而是为某款具体机型与 BIOS 建立**经真机完整物理验证的基线档案**，供诊断标注、回归覆盖与官方验证声明使用。
+
+<Aside type="caution" title="切勿按营销系列名称泛化目录">
+  不得仅凭营销机型名称相同就扩展参考目录。缺少完整实机证据的机型不会被录入参考目录，仍可继续通过通用 Profile 正常使用或用于诊断记录。
+</Aside>
+
+### 成为参考 Profile 的 8 项必备条件
+
+1. 精确的厂商别名、机型名称与 BIOS 版本标识（修剪空白后不区分大小写精确匹配）。
+2. 验证机的 Windows 构建版本与 x64 架构信息。
+3. 针对每项控制功能的独立抓包或可观测接口记录。
+4. 明确的值映射、能力探测与传输回退规则。
+5. 受支持端点的实际状态回读样本。
+6. 异常值拒绝、部分写入、超时与 FanGuard 恢复测试结果。
+7. 在目标精确机型与 BIOS 上的完整手动验证记录。
+8. 经脱敏处理的证据与独立评审结论。
+
+### 硬件 Profile 填报模板
+
+提案须基于仓库 [`docs/hardware-profile-template.md`](https://github.com/XYZ1024-alt/PredatorLite/blob/main/docs/hardware-profile-template.md) 整理完整记录，并在 `src/PredatorLite.Platform.Windows/HardwareTargetProfileCatalog.cs` 中以显式目录条目及配套单元测试提交：
+
+```markdown
+## 身份信息
+- Profile ID:
+- 厂商别名（精确值）:
+- 机型名称（精确值）:
+- BIOS 版本（精确值）:
+- Windows 构建号与架构:
+- 验证机归属与验证日期:
+
+## 控制矩阵（逐项填写）
+| 控制项 | 允许值 | 主传输 | 回退传输 | 能力探测 | 回读结果 | 失败/恢复表现 |
+| --- | --- | --- | --- | --- | --- | --- |
+| Operating mode（运行模式） | | | | | | |
+| Fan mode/curve（风扇模式/曲线） | | | | | | |
+| GPU routing（显卡路由） | | | | | | |
+| Battery health（电池健康） | | | | | | |
+| Lighting（灯光） | | | | | | |
+| Device settings（设备开关） | | | | | | |
+| Display controls（显示控制） | | | | | | |
+
+## 证据记录
+- 每项值映射的请求/响应或观测记录引用:
+- 非法值拒绝与传输错误表现:
+- 多步操作部分写入行为:
+- 回读样本与响应耗时:
+- FanGuard 超时、主进程异常退出与正常关闭恢复结果:
+- 未知机型/BIOS 或后端缺失时的回退/只读验证结果:
+- 脱敏后的手动测试日志路径:
+- 独立评审人:
+```
+
+原始英文贡献规范见仓库 [`CONTRIBUTING.md`](https://github.com/XYZ1024-alt/PredatorLite/blob/main/CONTRIBUTING.md) 与 [`docs/hardware-profile-template.md`](https://github.com/XYZ1024-alt/PredatorLite/blob/main/docs/hardware-profile-template.md)。
+
+<CardGrid>
+  <LinkCard
+    title="硬件安全边界"
+    description="核对所有允许/禁止控制项、自动恢复边界与风扇安全不变量。"
+    href="/PredatorLite/zh-cn/safety/hardware-safety/"
+  />
+  <LinkCard
+    title="兼容性与设备支持"
+    description="了解 PHN16-71 参考 Profile 与通用回退 Profile 的支持说明。"
+    href="/PredatorLite/zh-cn/getting-started/compatibility/"
+  />
+</CardGrid>
