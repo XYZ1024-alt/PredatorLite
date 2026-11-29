@@ -105,7 +105,7 @@
       <SolidColorBrush x:Key="SegmentedOptionSelectedBrush" Color="#F2FFFFFF" />
       <SolidColorBrush x:Key="SegmentedOptionSelectedBorderBrush" Color="#1C000000" />
       <StaticResource x:Key="SegmentedOptionSelectedForegroundBrush" ResourceKey="TextFillColorPrimaryBrush" />
-      <x:Double x:Key="ToggleSwitchThemeMinWidth">40</x:Double>
+      <x:Double x:Key="ToggleSwitchThemeMinWidth">44</x:Double>
     </ResourceDictionary>
 
     <ResourceDictionary x:Key="Dark">
@@ -207,7 +207,7 @@
       <SolidColorBrush x:Key="SegmentedOptionSelectedBrush" Color="#24FFFFFF" />
       <SolidColorBrush x:Key="SegmentedOptionSelectedBorderBrush" Color="#29FFFFFF" />
       <StaticResource x:Key="SegmentedOptionSelectedForegroundBrush" ResourceKey="TextFillColorPrimaryBrush" />
-      <x:Double x:Key="ToggleSwitchThemeMinWidth">40</x:Double>
+      <x:Double x:Key="ToggleSwitchThemeMinWidth">44</x:Double>
     </ResourceDictionary>
 
     <ResourceDictionary x:Key="HighContrast">
@@ -299,7 +299,7 @@
       <StaticResource x:Key="SegmentedOptionSelectedBrush" ResourceKey="SystemColorHighlightColorBrush" />
       <StaticResource x:Key="SegmentedOptionSelectedBorderBrush" ResourceKey="SystemColorHighlightTextColorBrush" />
       <StaticResource x:Key="SegmentedOptionSelectedForegroundBrush" ResourceKey="SystemColorHighlightTextColorBrush" />
-      <x:Double x:Key="ToggleSwitchThemeMinWidth">40</x:Double>
+      <x:Double x:Key="ToggleSwitchThemeMinWidth">44</x:Double>
     </ResourceDictionary>
   </ResourceDictionary.ThemeDictionaries>
 
@@ -792,9 +792,9 @@
   </Style>
 
   <Style x:Key="CompactToggleSwitchStyle" TargetType="ToggleSwitch">
-    <Setter Property="MinWidth" Value="40" />
-    <Setter Property="Width" Value="40" />
-    <Setter Property="MaxWidth" Value="40" />
+    <Setter Property="MinWidth" Value="44" />
+    <Setter Property="Width" Value="44" />
+    <Setter Property="MaxWidth" Value="44" />
     <Setter Property="Padding" Value="0" />
     <Setter Property="HorizontalAlignment" Value="Right" />
     <Setter Property="VerticalAlignment" Value="Center" />
