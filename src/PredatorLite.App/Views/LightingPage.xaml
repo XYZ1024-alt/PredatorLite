@@ -1,340 +1,526 @@
 <Page
-    x:Class="PredatorLite.App.Views.LightingPage"
-    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-    xmlns:controls="using:CommunityToolkit.WinUI.Controls"
-    xmlns:viewModels="using:PredatorLite.App.ViewModels"
-    Background="Transparent">
-    <Page.Resources>
-        <DataTemplate x:Key="KeyboardKeycapZoneTemplate">
-            <Grid
-                Margin="6,6,6,48"
-                ColumnSpacing="4"
-                IsHitTestVisible="False"
-                RowSpacing="4">
-                <Grid.RowDefinitions>
-                    <RowDefinition Height="*" />
-                    <RowDefinition Height="*" />
-                    <RowDefinition Height="*" />
-                </Grid.RowDefinitions>
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="1.25*" />
-                </Grid.ColumnDefinitions>
+  x:Class="PredatorLite.App.Views.LightingPage"
+  xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+  xmlns:controls="using:CommunityToolkit.WinUI.Controls"
+  xmlns:viewModels="using:PredatorLite.App.ViewModels"
+  xmlns:views="using:PredatorLite.App.Views"
+  Background="Transparent">
+  <Page.Resources>
+    <DataTemplate x:Key="KeyboardKeycapZoneTemplate">
+      <Grid
+        Margin="6"
+        ColumnSpacing="4"
+        IsHitTestVisible="False"
+        RowSpacing="4">
+        <Grid.RowDefinitions>
+          <RowDefinition Height="*" />
+          <RowDefinition Height="*" />
+          <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="*" />
+          <ColumnDefinition Width="*" />
+          <ColumnDefinition Width="*" />
+          <ColumnDefinition Width="1.25*" />
+        </Grid.ColumnDefinitions>
 
-                <Border Style="{StaticResource KeyboardKeycapStyle}" />
-                <Border Grid.Column="1" Style="{StaticResource KeyboardKeycapStyle}" />
-                <Border Grid.Column="2" Style="{StaticResource KeyboardKeycapStyle}" />
-                <Border Grid.Column="3" Style="{StaticResource KeyboardKeycapStyle}" />
-                <Border Grid.Row="1" Style="{StaticResource KeyboardKeycapStyle}" />
-                <Border Grid.Row="1" Grid.Column="1" Style="{StaticResource KeyboardKeycapStyle}" />
-                <Border Grid.Row="1" Grid.Column="2" Style="{StaticResource KeyboardKeycapStyle}" />
-                <Border Grid.Row="1" Grid.Column="3" Style="{StaticResource KeyboardKeycapStyle}" />
-                <Border Grid.Row="2" Style="{StaticResource KeyboardKeycapStyle}" />
-                <Border Grid.Row="2" Grid.Column="1" Style="{StaticResource KeyboardKeycapStyle}" />
-                <Border Grid.Row="2" Grid.Column="2" Style="{StaticResource KeyboardKeycapStyle}" />
-                <Border Grid.Row="2" Grid.Column="3" Style="{StaticResource KeyboardKeycapStyle}" />
-            </Grid>
-        </DataTemplate>
-    </Page.Resources>
+        <Border Style="{StaticResource KeyboardKeycapStyle}" />
+        <Border Grid.Column="1" Style="{StaticResource KeyboardKeycapStyle}" />
+        <Border Grid.Column="2" Style="{StaticResource KeyboardKeycapStyle}" />
+        <Border Grid.Column="3" Style="{StaticResource KeyboardKeycapStyle}" />
+        <Border Grid.Row="1" Style="{StaticResource KeyboardKeycapStyle}" />
+        <Border Grid.Row="1" Grid.Column="1" Style="{StaticResource KeyboardKeycapStyle}" />
+        <Border Grid.Row="1" Grid.Column="2" Style="{StaticResource KeyboardKeycapStyle}" />
+        <Border Grid.Row="1" Grid.Column="3" Style="{StaticResource KeyboardKeycapStyle}" />
+        <Border Grid.Row="2" Style="{StaticResource KeyboardKeycapStyle}" />
+        <Border Grid.Row="2" Grid.Column="1" Style="{StaticResource KeyboardKeycapStyle}" />
+        <Border Grid.Row="2" Grid.Column="2" Style="{StaticResource KeyboardKeycapStyle}" />
+        <Border Grid.Row="2" Grid.Column="3" Style="{StaticResource KeyboardKeycapStyle}" />
+      </Grid>
+    </DataTemplate>
+  </Page.Resources>
 
-    <ScrollViewer
-        AutomationProperties.AutomationId="Lighting.Scroll"
-        HorizontalScrollBarVisibility="Disabled"
-        VerticalScrollBarVisibility="Auto">
-        <Grid Style="{StaticResource PageContentGridStyle}">
-            <Grid.RowDefinitions>
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
-            </Grid.RowDefinitions>
+  <ScrollViewer
+    AutomationProperties.AutomationId="Lighting.Scroll"
+    HorizontalScrollBarVisibility="Disabled"
+    VerticalScrollBarVisibility="Auto">
+    <Grid Style="{StaticResource PageContentGridStyle}">
+      <Grid.RowDefinitions>
+        <RowDefinition Height="Auto" />
+        <RowDefinition Height="Auto" />
+        <RowDefinition Height="Auto" />
+      </Grid.RowDefinitions>
 
-            <StackPanel Spacing="8">
-                <Grid ColumnSpacing="8">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="Auto" />
-                    </Grid.ColumnDefinitions>
-                    <TextBlock Style="{StaticResource SectionTitleStyle}" Text="{StaticResource Section.LightingEffect}" />
-                    <Border
-                        Grid.Column="1"
-                        Style="{StaticResource CautionBadgeStyle}"
-                        Visibility="{x:Bind ViewModel.LightingAvailable, Mode=OneWay, Converter={StaticResource InverseBooleanToVisibilityConverter}}">
-                        <TextBlock
-                            Foreground="{ThemeResource SemanticCautionBrush}"
-                            Style="{StaticResource CaptionTextBlockStyle}"
-                            Text="{StaticResource Status.ReadOnly}" />
-                    </Border>
+      <!-- Hero keyboard preview & effect card -->
+      <Border Style="{StaticResource CardBorderStyle}">
+        <StackPanel Spacing="12">
+          <Grid ColumnSpacing="8">
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="Auto" />
+              <ColumnDefinition Width="*" />
+              <ColumnDefinition Width="Auto" />
+              <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+
+            <Border Style="{StaticResource CardHeaderIconBadgeStyle}">
+              <FontIcon
+                FontFamily="Segoe Fluent Icons"
+                FontSize="14"
+                Foreground="{ThemeResource AppBrandAccentBrush}"
+                Glyph="&#xE706;" />
+            </Border>
+
+            <TextBlock
+              Grid.Column="1"
+              VerticalAlignment="Center"
+              Style="{StaticResource SectionHeaderStyle}"
+              Text="{StaticResource Section.KeyboardPreview}"
+              TextTrimming="CharacterEllipsis" />
+
+            <Border
+              Grid.Column="2"
+              Style="{StaticResource CautionBadgeStyle}"
+              Visibility="{x:Bind ViewModel.LightingAvailable, Mode=OneWay, Converter={StaticResource InverseBooleanToVisibilityConverter}}">
+              <StackPanel Orientation="Horizontal" Spacing="4">
+                <FontIcon
+                  FontFamily="Segoe Fluent Icons"
+                  FontSize="10"
+                  Foreground="{ThemeResource SemanticCautionBrush}"
+                  Glyph="&#xE72E;" />
+                <TextBlock
+                  Foreground="{ThemeResource SemanticCautionBrush}"
+                  Style="{StaticResource BadgeTextStyle}"
+                  Text="{StaticResource Status.ReadOnly}" />
+              </StackPanel>
+            </Border>
+
+            <ComboBox
+              Grid.Column="3"
+              Width="156"
+              AutomationProperties.AutomationId="Lighting.Effect"
+              AutomationProperties.Name="{StaticResource Label.Effect}"
+              IsEnabled="{x:Bind ViewModel.LightingAvailable, Mode=OneWay}"
+              ItemsSource="{x:Bind ViewModel.LightingEffects, Mode=OneWay}"
+              SelectedItem="{x:Bind ViewModel.SelectedLightingEffectOption, Mode=TwoWay}">
+              <ComboBox.ItemTemplate>
+                <DataTemplate x:DataType="viewModels:SelectionOptionBase">
+                  <TextBlock Text="{x:Bind Name}" />
+                </DataTemplate>
+              </ComboBox.ItemTemplate>
+            </ComboBox>
+          </Grid>
+
+          <!-- Static four-zone keyboard deck -->
+          <ContentControl
+            HorizontalContentAlignment="Stretch"
+            IsEnabled="{x:Bind ViewModel.LightingAvailable, Mode=OneWay}"
+            Visibility="{x:Bind ViewModel.IsStaticLightingEffect, Mode=OneWay, Converter={StaticResource BooleanToVisibilityConverter}}">
+            <Border
+              AutomationProperties.AccessibilityView="Content"
+              AutomationProperties.AutomationId="Lighting.StaticPreview"
+              AutomationProperties.Name="{StaticResource Description.StaticLightingPreview}"
+              Style="{StaticResource KeyboardPreviewFrameStyle}">
+              <StackPanel Spacing="8">
+                <Grid>
+                  <TextBlock
+                    FontSize="11"
+                    Foreground="{ThemeResource KeyboardDeckLabelBrush}"
+                    Style="{StaticResource CaptionTextBlockStyle}"
+                    Text="{StaticResource Label.KeyboardLeft}" />
+                  <TextBlock
+                    HorizontalAlignment="Right"
+                    FontSize="11"
+                    Foreground="{ThemeResource KeyboardDeckLabelBrush}"
+                    Style="{StaticResource CaptionTextBlockStyle}"
+                    Text="{StaticResource Label.KeyboardRight}" />
                 </Grid>
-                <controls:SettingsCard
-                    MinHeight="48"
-                    Header="{StaticResource Label.Effect}">
-                    <ComboBox
-                        Width="168"
-                        AutomationProperties.AutomationId="Lighting.Effect"
-                        IsEnabled="{x:Bind ViewModel.LightingAvailable, Mode=OneWay}"
-                        ItemsSource="{x:Bind ViewModel.LightingEffects, Mode=OneWay}"
-                        SelectedItem="{x:Bind ViewModel.SelectedLightingEffectOption, Mode=TwoWay}">
-                        <ComboBox.ItemTemplate>
-                            <DataTemplate x:DataType="viewModels:SelectionOptionBase">
-                                <TextBlock Text="{x:Bind Name}" />
-                            </DataTemplate>
-                        </ComboBox.ItemTemplate>
-                    </ComboBox>
-                </controls:SettingsCard>
-            </StackPanel>
 
-            <StackPanel Grid.Row="1" Spacing="8">
-                <StackPanel Spacing="4">
-                    <TextBlock Style="{StaticResource SectionTitleStyle}" Text="{StaticResource Section.KeyboardPreview}" />
-                    <TextBlock
-                        Style="{StaticResource MutedTextStyle}"
-                        Text="{StaticResource Description.StaticLightingPreview}"
-                        Visibility="{x:Bind ViewModel.IsStaticLightingEffect, Mode=OneWay, Converter={StaticResource BooleanToVisibilityConverter}}" />
-                    <TextBlock
-                        Style="{StaticResource MutedTextStyle}"
-                        Text="{StaticResource Description.DynamicLightingPreview}"
-                        Visibility="{x:Bind ViewModel.IsStaticLightingEffect, Mode=OneWay, Converter={StaticResource InverseBooleanToVisibilityConverter}}" />
-                </StackPanel>
+                <Grid MinHeight="116">
+                  <ItemsRepeater ItemsSource="{x:Bind ViewModel.LightingZones, Mode=OneWay}">
+                    <ItemsRepeater.Layout>
+                      <UniformGridLayout
+                        ItemsStretch="Fill"
+                        MaximumRowsOrColumns="4"
+                        MinColumnSpacing="6"
+                        MinItemHeight="116"
+                        MinItemWidth="104"
+                        Orientation="Horizontal" />
+                    </ItemsRepeater.Layout>
+                    <ItemsRepeater.ItemTemplate>
+                      <DataTemplate x:DataType="viewModels:LightingZoneViewModel">
+                        <Button
+                          Height="116"
+                          HorizontalAlignment="Stretch"
+                          AutomationProperties.AutomationId="{x:Bind AutomationId, Mode=OneTime}"
+                          AutomationProperties.Name="{x:Bind AutomationName, Mode=OneWay}"
+                          Click="ZoneColor_Click"
+                          Style="{StaticResource KeyboardZoneButtonStyle}"
+                          Tag="{x:Bind}"
+                          ToolTipService.ToolTip="{StaticResource Tip.PickColor}">
+                          <Grid>
+                            <Grid.RowDefinitions>
+                              <RowDefinition Height="*" />
+                              <RowDefinition Height="Auto" />
+                            </Grid.RowDefinitions>
 
-                <ContentControl
-                    HorizontalContentAlignment="Stretch"
-                    IsEnabled="{x:Bind ViewModel.LightingAvailable, Mode=OneWay}"
-                    Visibility="{x:Bind ViewModel.IsStaticLightingEffect, Mode=OneWay, Converter={StaticResource BooleanToVisibilityConverter}}">
-                    <Border
-                        AutomationProperties.AccessibilityView="Content"
-                        AutomationProperties.AutomationId="Lighting.StaticPreview"
-                        AutomationProperties.Name="{StaticResource Description.StaticLightingPreview}"
-                        Style="{StaticResource KeyboardPreviewFrameStyle}">
-                        <StackPanel Spacing="6">
-                            <Grid>
-                                <TextBlock Style="{StaticResource CaptionTextBlockStyle}" Text="{StaticResource Label.KeyboardLeft}" />
-                                <TextBlock
-                                    HorizontalAlignment="Right"
-                                    Style="{StaticResource CaptionTextBlockStyle}"
-                                    Text="{StaticResource Label.KeyboardRight}" />
-                            </Grid>
-                            <ItemsRepeater ItemsSource="{x:Bind ViewModel.LightingZones, Mode=OneWay}">
-                                <ItemsRepeater.Layout>
-                                    <UniformGridLayout
-                                        ItemsStretch="Fill"
-                                        MaximumRowsOrColumns="4"
-                                        MinColumnSpacing="4"
-                                        MinItemHeight="112"
-                                        MinItemWidth="108"
-                                        Orientation="Horizontal" />
-                                </ItemsRepeater.Layout>
-                                <ItemsRepeater.ItemTemplate>
-                                    <DataTemplate x:DataType="viewModels:LightingZoneViewModel">
-                                        <Button
-                                            HorizontalAlignment="Stretch"
-                                            AutomationProperties.AutomationId="{x:Bind AutomationId, Mode=OneTime}"
-                                            AutomationProperties.Name="{x:Bind AutomationName, Mode=OneWay}"
-                                            Click="ZoneColor_Click"
-                                            Style="{StaticResource KeyboardZoneButtonStyle}"
-                                            Tag="{x:Bind}"
-                                            ToolTipService.ToolTip="{StaticResource Tip.PickColor}">
-                                            <Grid>
-                                                <Border
-                                                    Background="{x:Bind Color, Mode=OneWay, Converter={StaticResource HexColorToBrushConverter}}"
-                                                    CornerRadius="4" />
-                                                <ContentControl
-                                                    HorizontalContentAlignment="Stretch"
-                                                    VerticalContentAlignment="Stretch"
-                                                    Content="{x:Bind Index, Mode=OneTime}"
-                                                    ContentTemplate="{StaticResource KeyboardKeycapZoneTemplate}"
-                                                    IsHitTestVisible="False" />
-                                                <Border Style="{StaticResource KeyboardPreviewInfoStripStyle}">
-                                                    <Grid ColumnSpacing="4">
-                                                        <Grid.ColumnDefinitions>
-                                                            <ColumnDefinition Width="*" />
-                                                            <ColumnDefinition Width="Auto" />
-                                                        </Grid.ColumnDefinitions>
-                                                        <StackPanel Spacing="0">
-                                                            <TextBlock
-                                                                FontWeight="SemiBold"
-                                                                Style="{StaticResource CaptionTextBlockStyle}">
-                                                                <Run Text="{StaticResource Label.Zone}" />
-                                                                <Run Text=" " />
-                                                                <Run Text="{x:Bind Index, Mode=OneTime}" />
-                                                            </TextBlock>
-                                                            <TextBlock
-                                                                Style="{StaticResource CaptionTextBlockStyle}"
-                                                                Text="{x:Bind Color, Mode=OneWay}"
-                                                                TextTrimming="None" />
-                                                        </StackPanel>
-                                                        <FontIcon
-                                                            Grid.Column="1"
-                                                            VerticalAlignment="Center"
-                                                            FontSize="14"
-                                                            Glyph="&#xE790;" />
-                                                    </Grid>
-                                                </Border>
-                                            </Grid>
-                                        </Button>
-                                    </DataTemplate>
-                                </ItemsRepeater.ItemTemplate>
-                            </ItemsRepeater>
-                        </StackPanel>
-                    </Border>
-                </ContentControl>
+                            <Border
+                              Grid.RowSpan="2"
+                              Background="{x:Bind Color, Mode=OneWay, Converter={StaticResource HexColorToBrushConverter}}"
+                              CornerRadius="7" />
+
+                            <ContentControl
+                              HorizontalContentAlignment="Stretch"
+                              VerticalContentAlignment="Stretch"
+                              Content="{x:Bind Index, Mode=OneTime}"
+                              ContentTemplate="{StaticResource KeyboardKeycapZoneTemplate}"
+                              IsHitTestVisible="False" />
+
+                            <Border
+                              Grid.Row="1"
+                              Height="Auto"
+                              MinHeight="38"
+                              Padding="8,4"
+                              Style="{StaticResource KeyboardPreviewInfoStripStyle}">
+                              <Grid ColumnSpacing="4">
+                                <Grid.ColumnDefinitions>
+                                  <ColumnDefinition Width="*" />
+                                  <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel VerticalAlignment="Center" Spacing="1">
+                                  <TextBlock
+                                    FontSize="11"
+                                    FontWeight="SemiBold"
+                                    Foreground="{ThemeResource KeyboardInfoStripForegroundBrush}"
+                                    Style="{StaticResource CaptionTextBlockStyle}">
+                                    <Run Text="{StaticResource Label.Zone}" />
+                                    <Run Text=" " />
+                                    <Run Text="{x:Bind Index, Mode=OneTime}" />
+                                  </TextBlock>
+                                  <TextBlock
+                                    FontSize="11"
+                                    Foreground="{ThemeResource KeyboardInfoStripMutedBrush}"
+                                    Style="{StaticResource CodeValueTextStyle}"
+                                    Text="{x:Bind Color, Mode=OneWay}" />
+                                </StackPanel>
+                                <FontIcon
+                                  Grid.Column="1"
+                                  VerticalAlignment="Center"
+                                  FontFamily="Segoe Fluent Icons"
+                                  FontSize="12"
+                                  Foreground="{ThemeResource KeyboardInfoStripMutedBrush}"
+                                  Glyph="&#xE790;" />
+                              </Grid>
+                            </Border>
+                          </Grid>
+                        </Button>
+                      </DataTemplate>
+                    </ItemsRepeater.ItemTemplate>
+                  </ItemsRepeater>
+                </Grid>
+              </StackPanel>
+            </Border>
+          </ContentControl>
+
+          <!-- Dynamic single-primary keyboard deck -->
+          <Border
+            AutomationProperties.AccessibilityView="Content"
+            AutomationProperties.AutomationId="Lighting.DynamicPreview"
+            AutomationProperties.Name="{StaticResource Description.DynamicLightingPreview}"
+            Style="{StaticResource KeyboardPreviewFrameStyle}"
+            Visibility="{x:Bind ViewModel.IsStaticLightingEffect, Mode=OneWay, Converter={StaticResource InverseBooleanToVisibilityConverter}}">
+            <StackPanel Spacing="8">
+              <Grid>
+                <TextBlock
+                  FontSize="11"
+                  Foreground="{ThemeResource KeyboardDeckLabelBrush}"
+                  Style="{StaticResource CaptionTextBlockStyle}"
+                  Text="{StaticResource Label.KeyboardLeft}" />
+                <TextBlock
+                  HorizontalAlignment="Right"
+                  FontSize="11"
+                  Foreground="{ThemeResource KeyboardDeckLabelBrush}"
+                  Style="{StaticResource CaptionTextBlockStyle}"
+                  Text="{StaticResource Label.KeyboardRight}" />
+              </Grid>
+
+              <Grid
+                Height="116"
+                BorderBrush="{ThemeResource KeyboardKeycapBorderBrush}"
+                BorderThickness="1"
+                CornerRadius="{StaticResource AppControlCornerRadius}">
+                <Grid.RowDefinitions>
+                  <RowDefinition Height="*" />
+                  <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
 
                 <Border
-                    AutomationProperties.AccessibilityView="Content"
-                    AutomationProperties.AutomationId="Lighting.DynamicPreview"
-                    AutomationProperties.Name="{StaticResource Description.DynamicLightingPreview}"
-                    Style="{StaticResource KeyboardPreviewFrameStyle}"
-                    Visibility="{x:Bind ViewModel.IsStaticLightingEffect, Mode=OneWay, Converter={StaticResource InverseBooleanToVisibilityConverter}}">
-                    <StackPanel Spacing="6">
-                        <Grid>
-                            <TextBlock Style="{StaticResource CaptionTextBlockStyle}" Text="{StaticResource Label.KeyboardLeft}" />
-                            <TextBlock
-                                HorizontalAlignment="Right"
-                                Style="{StaticResource CaptionTextBlockStyle}"
-                                Text="{StaticResource Label.KeyboardRight}" />
-                        </Grid>
-                        <Grid Height="112">
-                            <Border
-                                Background="{x:Bind ViewModel.LightingPrimaryColor, Mode=OneWay, Converter={StaticResource HexColorToBrushConverter}}"
-                                CornerRadius="4" />
-                            <ItemsRepeater
-                                IsHitTestVisible="False"
-                                ItemTemplate="{StaticResource KeyboardKeycapZoneTemplate}"
-                                ItemsSource="{x:Bind ViewModel.LightingZones, Mode=OneWay}">
-                                <ItemsRepeater.Layout>
-                                    <UniformGridLayout
-                                        ItemsStretch="Fill"
-                                        MaximumRowsOrColumns="4"
-                                        MinColumnSpacing="0"
-                                        MinItemHeight="112"
-                                        MinItemWidth="108"
-                                        Orientation="Horizontal" />
-                                </ItemsRepeater.Layout>
-                            </ItemsRepeater>
-                            <Border Style="{StaticResource KeyboardPreviewInfoStripStyle}">
-                                <Grid ColumnSpacing="8">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="Auto" />
-                                    </Grid.ColumnDefinitions>
-                                    <TextBlock
-                                        VerticalAlignment="Center"
-                                        FontWeight="SemiBold"
-                                        Style="{StaticResource CaptionTextBlockStyle}"
-                                        Text="{x:Bind ViewModel.SelectedLightingEffectOption.Name, Mode=OneWay, FallbackValue=''}" />
-                                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Orientation="Horizontal" Spacing="6">
-                                        <TextBlock Style="{StaticResource CaptionTextBlockStyle}" Text="{StaticResource Label.PrimaryColor}" />
-                                        <TextBlock
-                                            Style="{StaticResource CaptionTextBlockStyle}"
-                                            Text="{x:Bind ViewModel.LightingPrimaryColor, Mode=OneWay}" />
-                                    </StackPanel>
-                                </Grid>
-                            </Border>
-                        </Grid>
+                  Grid.RowSpan="2"
+                  Background="{x:Bind ViewModel.LightingPrimaryColor, Mode=OneWay, Converter={StaticResource HexColorToBrushConverter}}"
+                  CornerRadius="7" />
+
+                <ItemsRepeater
+                  IsHitTestVisible="False"
+                  ItemTemplate="{StaticResource KeyboardKeycapZoneTemplate}"
+                  ItemsSource="{x:Bind ViewModel.LightingZones, Mode=OneWay}">
+                  <ItemsRepeater.Layout>
+                    <UniformGridLayout
+                      ItemsStretch="Fill"
+                      MaximumRowsOrColumns="4"
+                      MinColumnSpacing="0"
+                      MinItemHeight="82"
+                      MinItemWidth="104"
+                      Orientation="Horizontal" />
+                  </ItemsRepeater.Layout>
+                </ItemsRepeater>
+
+                <Border
+                  Grid.Row="1"
+                  Style="{StaticResource KeyboardPreviewInfoStripStyle}">
+                  <Grid ColumnSpacing="8">
+                    <Grid.ColumnDefinitions>
+                      <ColumnDefinition Width="*" />
+                      <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock
+                      VerticalAlignment="Center"
+                      FontSize="12"
+                      FontWeight="SemiBold"
+                      Foreground="{ThemeResource KeyboardInfoStripForegroundBrush}"
+                      Style="{StaticResource CaptionTextBlockStyle}"
+                      Text="{x:Bind ViewModel.SelectedLightingEffectOption.Name, Mode=OneWay, FallbackValue=''}" />
+                    <StackPanel
+                      Grid.Column="1"
+                      VerticalAlignment="Center"
+                      Orientation="Horizontal"
+                      Spacing="6">
+                      <Border
+                        Width="10"
+                        Height="10"
+                        VerticalAlignment="Center"
+                        Background="{x:Bind ViewModel.LightingPrimaryColor, Mode=OneWay, Converter={StaticResource HexColorToBrushConverter}}"
+                        BorderBrush="{ThemeResource KeyboardKeycapBorderBrush}"
+                        BorderThickness="1"
+                        CornerRadius="5" />
+                      <TextBlock
+                        VerticalAlignment="Center"
+                        FontSize="11"
+                        Foreground="{ThemeResource KeyboardInfoStripMutedBrush}"
+                        Style="{StaticResource CaptionTextBlockStyle}"
+                        Text="{StaticResource Label.PrimaryColor}" />
+                      <TextBlock
+                        VerticalAlignment="Center"
+                        Foreground="{ThemeResource KeyboardInfoStripForegroundBrush}"
+                        Style="{StaticResource CodeValueTextStyle}"
+                        Text="{x:Bind ViewModel.LightingPrimaryColor, Mode=OneWay}" />
                     </StackPanel>
+                  </Grid>
                 </Border>
+              </Grid>
             </StackPanel>
+          </Border>
 
-            <StackPanel Grid.Row="2" Spacing="8">
-                <StackPanel Spacing="4">
-                    <TextBlock Style="{StaticResource SectionTitleStyle}" Text="{StaticResource Section.LightingControls}" />
-                    <TextBlock Style="{StaticResource MutedTextStyle}" Text="{StaticResource Description.LightingControls}" />
-                </StackPanel>
-                <controls:SettingsCard MinHeight="48">
-                    <controls:SettingsCard.Header>
-                        <Grid>
-                            <TextBlock
-                                Text="{StaticResource Label.LogoColor}"
-                                Visibility="{x:Bind ViewModel.IsStaticLightingEffect, Mode=OneWay, Converter={StaticResource BooleanToVisibilityConverter}}" />
-                            <TextBlock
-                                Text="{StaticResource Label.PrimaryColor}"
-                                Visibility="{x:Bind ViewModel.IsStaticLightingEffect, Mode=OneWay, Converter={StaticResource InverseBooleanToVisibilityConverter}}" />
-                        </Grid>
-                    </controls:SettingsCard.Header>
-                    <Button
-                        AutomationProperties.AutomationId="Lighting.PrimaryColor"
-                        AutomationProperties.Name="{x:Bind ViewModel.LightingColorAutomationName, Mode=OneWay}"
-                        Command="{x:Bind ViewModel.PickPrimaryColorCommand}"
-                        IsEnabled="{x:Bind ViewModel.LightingAvailable, Mode=OneWay}"
-                        Style="{StaticResource SecondaryButtonStyle}"
-                        ToolTipService.ToolTip="{StaticResource Tip.PickColor}">
-                        <StackPanel Orientation="Horizontal" Spacing="8">
-                            <Border
-                                Width="24"
-                                Height="24"
-                                Background="{x:Bind ViewModel.LightingPrimaryColor, Mode=OneWay, Converter={StaticResource HexColorToBrushConverter}}"
-                                BorderBrush="{ThemeResource ControlStrongStrokeColorDefaultBrush}"
-                                BorderThickness="1"
-                                CornerRadius="{ThemeResource ControlCornerRadius}" />
-                            <TextBlock
-                                VerticalAlignment="Center"
-                                Text="{x:Bind ViewModel.LightingPrimaryColor, Mode=OneWay}" />
-                        </StackPanel>
-                    </Button>
-                </controls:SettingsCard>
-                <controls:SettingsCard
-                    MinHeight="48"
-                    Description="{x:Bind ViewModel.LightingBrightness, Mode=OneWay}"
-                    Header="{StaticResource Label.Brightness}">
-                    <Slider
-                        Width="168"
-                        AutomationProperties.AutomationId="Lighting.Brightness"
-                        IsEnabled="{x:Bind ViewModel.LightingAvailable, Mode=OneWay}"
-                        Maximum="5"
-                        Minimum="1"
-                        SmallChange="1"
-                        StepFrequency="1"
-                        Value="{x:Bind ViewModel.LightingBrightness, Mode=TwoWay}" />
-                </controls:SettingsCard>
-                <controls:SettingsCard
-                    MinHeight="48"
-                    Description="{x:Bind ViewModel.LightingSpeed, Mode=OneWay}"
-                    Header="{StaticResource Label.AnimationSpeed}"
-                    Visibility="{x:Bind ViewModel.IsStaticLightingEffect, Mode=OneWay, Converter={StaticResource InverseBooleanToVisibilityConverter}}">
-                    <Slider
-                        Width="168"
-                        AutomationProperties.AutomationId="Lighting.Speed"
-                        IsEnabled="{x:Bind ViewModel.LightingAvailable, Mode=OneWay}"
-                        Maximum="5"
-                        Minimum="1"
-                        SmallChange="1"
-                        StepFrequency="1"
-                        Value="{x:Bind ViewModel.LightingSpeed, Mode=TwoWay}" />
-                </controls:SettingsCard>
-                <controls:SettingsCard
-                    MinHeight="48"
-                    Header="{StaticResource Label.Direction}"
-                    Visibility="{x:Bind ViewModel.IsStaticLightingEffect, Mode=OneWay, Converter={StaticResource InverseBooleanToVisibilityConverter}}">
-                    <ComboBox
-                        Width="96"
-                        AutomationProperties.AutomationId="Lighting.Direction"
-                        IsEnabled="{x:Bind ViewModel.LightingAvailable, Mode=OneWay}"
-                        ItemsSource="{x:Bind ViewModel.LightingDirections, Mode=OneWay}"
-                        SelectedItem="{x:Bind ViewModel.LightingDirection, Mode=TwoWay}" />
-                </controls:SettingsCard>
-                <controls:SettingsCard
-                    MinHeight="48"
-                    Header="{StaticResource Label.LogoLighting}">
-                    <ToggleSwitch
-                        AutomationProperties.AutomationId="Lighting.Logo"
-                        IsEnabled="{x:Bind ViewModel.LogoLightingAvailable, Mode=OneWay}"
-                        IsOn="{x:Bind ViewModel.LogoLightingEnabled, Mode=TwoWay}"
-                        OffContent="{StaticResource State.Off}"
-                        OnContent="{StaticResource State.On}" />
-                </controls:SettingsCard>
+          <TextBlock
+            Style="{StaticResource MutedTextStyle}"
+            Text="{StaticResource Description.DynamicLightingPreview}"
+            Visibility="{x:Bind ViewModel.IsStaticLightingEffect, Mode=OneWay, Converter={StaticResource InverseBooleanToVisibilityConverter}}" />
+        </StackPanel>
+      </Border>
+
+      <!-- Lighting controls group -->
+      <StackPanel Grid.Row="1" Spacing="4">
+        <TextBlock
+          Margin="2,0,0,4"
+          Style="{StaticResource SectionTitleStyle}"
+          Text="{StaticResource Section.LightingControls}" />
+
+        <controls:SettingsCard Style="{StaticResource AppSettingsCardStyle}">
+          <controls:SettingsCard.HeaderIcon>
+            <FontIcon
+              FontFamily="Segoe Fluent Icons"
+              FontSize="16"
+              Glyph="&#xE790;" />
+          </controls:SettingsCard.HeaderIcon>
+          <controls:SettingsCard.Header>
+            <Grid>
+              <TextBlock
+                Text="{StaticResource Label.LogoColor}"
+                Visibility="{x:Bind ViewModel.IsStaticLightingEffect, Mode=OneWay, Converter={StaticResource BooleanToVisibilityConverter}}" />
+              <TextBlock
+                Text="{StaticResource Label.PrimaryColor}"
+                Visibility="{x:Bind ViewModel.IsStaticLightingEffect, Mode=OneWay, Converter={StaticResource InverseBooleanToVisibilityConverter}}" />
+            </Grid>
+          </controls:SettingsCard.Header>
+          <Button
+            MinWidth="124"
+            AutomationProperties.AutomationId="Lighting.PrimaryColor"
+            AutomationProperties.Name="{x:Bind ViewModel.LightingColorAutomationName, Mode=OneWay}"
+            Command="{x:Bind ViewModel.PickPrimaryColorCommand}"
+            IsEnabled="{x:Bind ViewModel.LightingAvailable, Mode=OneWay}"
+            Style="{StaticResource ColorSwatchButtonStyle}"
+            ToolTipService.ToolTip="{StaticResource Tip.PickColor}">
+            <StackPanel Orientation="Horizontal" Spacing="8">
+              <Border
+                Width="18"
+                Height="18"
+                VerticalAlignment="Center"
+                Background="{x:Bind ViewModel.LightingPrimaryColor, Mode=OneWay, Converter={StaticResource HexColorToBrushConverter}}"
+                BorderBrush="{ThemeResource AppCardBorderBrush}"
+                BorderThickness="1"
+                CornerRadius="9" />
+              <TextBlock
+                VerticalAlignment="Center"
+                Style="{StaticResource CodeValueTextStyle}"
+                Text="{x:Bind ViewModel.LightingPrimaryColor, Mode=OneWay}" />
             </StackPanel>
+          </Button>
+        </controls:SettingsCard>
 
-            <Button
-                Grid.Row="3"
-                HorizontalAlignment="Right"
-                AutomationProperties.AutomationId="Lighting.Apply"
-                Command="{x:Bind ViewModel.ApplyLightingCommand}"
-                Content="{StaticResource Action.Apply}"
-                IsEnabled="{x:Bind ViewModel.LightingAvailable, Mode=OneWay}"
-                Style="{StaticResource PrimaryButtonStyle}" />
+        <controls:SettingsCard
+          Header="{StaticResource Label.Brightness}"
+          Style="{StaticResource AppSettingsCardStyle}">
+          <controls:SettingsCard.HeaderIcon>
+            <FontIcon
+              FontFamily="Segoe Fluent Icons"
+              FontSize="16"
+              Glyph="&#xE706;" />
+          </controls:SettingsCard.HeaderIcon>
+          <StackPanel
+            VerticalAlignment="Center"
+            Orientation="Horizontal"
+            Spacing="10">
+            <Slider
+              Width="148"
+              VerticalAlignment="Center"
+              AutomationProperties.AutomationId="Lighting.Brightness"
+              AutomationProperties.Name="{StaticResource Label.Brightness}"
+              IsEnabled="{x:Bind ViewModel.LightingAvailable, Mode=OneWay}"
+              Maximum="5"
+              Minimum="1"
+              SmallChange="1"
+              StepFrequency="1"
+              Value="{x:Bind ViewModel.LightingBrightness, Mode=TwoWay}" />
+            <Border
+              MinWidth="42"
+              Style="{StaticResource NeutralBadgeStyle}">
+              <TextBlock
+                HorizontalAlignment="Center"
+                Foreground="{ThemeResource TextFillColorPrimaryBrush}"
+                Style="{StaticResource BadgeTextStyle}"
+                Text="{x:Bind views:LightingPage.FormatLevel(ViewModel.LightingBrightness), Mode=OneWay}" />
+            </Border>
+          </StackPanel>
+        </controls:SettingsCard>
+
+        <controls:SettingsCard
+          Header="{StaticResource Label.AnimationSpeed}"
+          Style="{StaticResource AppSettingsCardStyle}"
+          Visibility="{x:Bind ViewModel.IsStaticLightingEffect, Mode=OneWay, Converter={StaticResource InverseBooleanToVisibilityConverter}}">
+          <controls:SettingsCard.HeaderIcon>
+            <FontIcon
+              FontFamily="Segoe Fluent Icons"
+              FontSize="16"
+              Glyph="&#xEC4A;" />
+          </controls:SettingsCard.HeaderIcon>
+          <StackPanel
+            VerticalAlignment="Center"
+            Orientation="Horizontal"
+            Spacing="10">
+            <Slider
+              Width="148"
+              VerticalAlignment="Center"
+              AutomationProperties.AutomationId="Lighting.Speed"
+              AutomationProperties.Name="{StaticResource Label.AnimationSpeed}"
+              IsEnabled="{x:Bind ViewModel.LightingAvailable, Mode=OneWay}"
+              Maximum="5"
+              Minimum="1"
+              SmallChange="1"
+              StepFrequency="1"
+              Value="{x:Bind ViewModel.LightingSpeed, Mode=TwoWay}" />
+            <Border
+              MinWidth="42"
+              Style="{StaticResource NeutralBadgeStyle}">
+              <TextBlock
+                HorizontalAlignment="Center"
+                Foreground="{ThemeResource TextFillColorPrimaryBrush}"
+                Style="{StaticResource BadgeTextStyle}"
+                Text="{x:Bind views:LightingPage.FormatLevel(ViewModel.LightingSpeed), Mode=OneWay}" />
+            </Border>
+          </StackPanel>
+        </controls:SettingsCard>
+
+        <controls:SettingsCard
+          Header="{StaticResource Label.Direction}"
+          Style="{StaticResource AppSettingsCardStyle}"
+          Visibility="{x:Bind ViewModel.IsStaticLightingEffect, Mode=OneWay, Converter={StaticResource InverseBooleanToVisibilityConverter}}">
+          <controls:SettingsCard.HeaderIcon>
+            <FontIcon
+              FontFamily="Segoe Fluent Icons"
+              FontSize="16"
+              Glyph="&#xE8AB;" />
+          </controls:SettingsCard.HeaderIcon>
+          <ComboBox
+            Width="124"
+            AutomationProperties.AutomationId="Lighting.Direction"
+            AutomationProperties.Name="{StaticResource Label.Direction}"
+            IsEnabled="{x:Bind ViewModel.LightingAvailable, Mode=OneWay}"
+            ItemsSource="{x:Bind ViewModel.LightingDirections, Mode=OneWay}"
+            SelectedItem="{x:Bind ViewModel.LightingDirection, Mode=TwoWay}" />
+        </controls:SettingsCard>
+
+        <controls:SettingsCard
+          Header="{StaticResource Label.LogoLighting}"
+          Style="{StaticResource AppSettingsCardStyle}">
+          <controls:SettingsCard.HeaderIcon>
+            <FontIcon
+              FontFamily="Segoe Fluent Icons"
+              FontSize="16"
+              Glyph="&#xEA80;" />
+          </controls:SettingsCard.HeaderIcon>
+          <ToggleSwitch
+            AutomationProperties.AutomationId="Lighting.Logo"
+            AutomationProperties.Name="{StaticResource Label.LogoLighting}"
+            IsEnabled="{x:Bind ViewModel.LogoLightingAvailable, Mode=OneWay}"
+            IsOn="{x:Bind ViewModel.LogoLightingEnabled, Mode=TwoWay}"
+            Style="{StaticResource CompactToggleSwitchStyle}" />
+        </controls:SettingsCard>
+      </StackPanel>
+
+      <!-- Anchored apply footer -->
+      <Border
+        Grid.Row="2"
+        Padding="14,10"
+        Style="{StaticResource SubtlePanelStyle}">
+        <Grid ColumnSpacing="12">
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="*" />
+            <ColumnDefinition Width="Auto" />
+          </Grid.ColumnDefinitions>
+          <StackPanel
+            VerticalAlignment="Center"
+            Orientation="Horizontal"
+            Spacing="8">
+            <FontIcon
+              VerticalAlignment="Center"
+              FontFamily="Segoe Fluent Icons"
+              FontSize="13"
+              Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+              Glyph="&#xE946;" />
+            <TextBlock
+              VerticalAlignment="Center"
+              Style="{StaticResource MutedTextStyle}"
+              Text="{StaticResource Hint.ApplyRequired}" />
+          </StackPanel>
+          <Button
+            Grid.Column="1"
+            MinWidth="96"
+            AutomationProperties.AutomationId="Lighting.Apply"
+            Command="{x:Bind ViewModel.ApplyLightingCommand}"
+            Content="{StaticResource Action.Apply}"
+            IsEnabled="{x:Bind ViewModel.LightingAvailable, Mode=OneWay}"
+            Style="{StaticResource PrimaryButtonStyle}" />
         </Grid>
-    </ScrollViewer>
+      </Border>
+    </Grid>
+  </ScrollViewer>
 </Page>

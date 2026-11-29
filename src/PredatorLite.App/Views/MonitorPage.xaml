@@ -1,158 +1,475 @@
 <Page
-    x:Class="PredatorLite.App.Views.MonitorPage"
-    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-    Background="Transparent">
-    <ScrollViewer
-        AutomationProperties.AutomationId="Monitor.Scroll"
-        HorizontalScrollBarVisibility="Disabled"
-        VerticalScrollBarVisibility="Auto">
-        <Grid Style="{StaticResource PageContentGridStyle}">
-            <Grid.RowDefinitions>
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
-            </Grid.RowDefinitions>
+  x:Class="PredatorLite.App.Views.MonitorPage"
+  xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+  Background="Transparent">
+  <ScrollViewer
+    AutomationProperties.AutomationId="Monitor.Scroll"
+    HorizontalScrollBarVisibility="Disabled"
+    VerticalScrollBarVisibility="Auto">
+    <Grid Style="{StaticResource PageContentGridStyle}">
+      <Grid.RowDefinitions>
+        <RowDefinition Height="Auto" />
+        <RowDefinition Height="Auto" />
+        <RowDefinition Height="Auto" />
+      </Grid.RowDefinitions>
 
-            <StackPanel Spacing="8">
-                <Grid ColumnSpacing="8">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="Auto" />
-                    </Grid.ColumnDefinitions>
-                    <TextBlock
-                        VerticalAlignment="Center"
-                        Style="{StaticResource SectionTitleStyle}"
-                        Text="{StaticResource Section.CpuTelemetry}" />
-                    <Border
-                        Grid.Column="1"
-                        Style="{StaticResource CautionBadgeStyle}"
-                        Visibility="{x:Bind ViewModel.IsTelemetryStale, Mode=OneWay, Converter={StaticResource BooleanToVisibilityConverter}}">
-                        <StackPanel Orientation="Horizontal" Spacing="8">
-                            <FontIcon
-                                FontSize="12"
-                                Foreground="{ThemeResource SemanticCautionBrush}"
-                                Glyph="&#xE7BA;" />
-                            <TextBlock
-                                AutomationProperties.AutomationId="Monitor.TelemetryStale"
-                                Foreground="{ThemeResource SemanticCautionBrush}"
-                                Style="{StaticResource CaptionTextBlockStyle}"
-                                Text="{StaticResource Status.TelemetryStale}" />
-                        </StackPanel>
-                    </Border>
-                </Grid>
-                <Border Style="{StaticResource ToolPanelStyle}">
-                    <Grid RowSpacing="12" ColumnSpacing="16">
-                        <Grid.RowDefinitions>
-                            <RowDefinition Height="Auto" />
-                            <RowDefinition Height="Auto" />
-                        </Grid.RowDefinitions>
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="*" />
-                        </Grid.ColumnDefinitions>
-                        <StackPanel Spacing="4">
-                            <TextBlock Style="{StaticResource MetricLabelTextStyle}" Text="{StaticResource Metric.CpuTemperature}" />
-                            <TextBlock Style="{StaticResource MetricValueTextStyle}" Text="{x:Bind ViewModel.CpuTemperatureText, Mode=OneWay}" />
-                        </StackPanel>
-                        <StackPanel Grid.Column="1" Spacing="4">
-                            <TextBlock Style="{StaticResource MetricLabelTextStyle}" Text="{StaticResource Metric.CpuLoad}" />
-                            <TextBlock Style="{StaticResource MetricValueTextStyle}" Text="{x:Bind ViewModel.CpuLoadText, Mode=OneWay}" />
-                        </StackPanel>
-                        <StackPanel Grid.Row="1" Spacing="4">
-                            <TextBlock Style="{StaticResource MetricLabelTextStyle}" Text="{StaticResource Metric.CpuFan}" />
-                            <TextBlock Style="{StaticResource MetricValueTextStyle}" Text="{x:Bind ViewModel.CpuFanText, Mode=OneWay}" />
-                        </StackPanel>
-                        <StackPanel Grid.Row="1" Grid.Column="1" Spacing="4">
-                            <TextBlock Style="{StaticResource MetricLabelTextStyle}" Text="{StaticResource Metric.CpuClock}" />
-                            <TextBlock Style="{StaticResource MetricValueTextStyle}" Text="{x:Bind ViewModel.CpuClockText, Mode=OneWay}" />
-                        </StackPanel>
-                    </Grid>
-                </Border>
+      <!-- CPU telemetry card -->
+      <Border Style="{StaticResource CardBorderStyle}">
+        <StackPanel Spacing="12">
+          <Grid ColumnSpacing="8">
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="Auto" />
+              <ColumnDefinition Width="*" />
+              <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <Border Style="{StaticResource CardHeaderIconBadgeStyle}">
+              <FontIcon
+                FontFamily="Segoe Fluent Icons"
+                FontSize="14"
+                Foreground="{ThemeResource AppBrandAccentBrush}"
+                Glyph="&#xE950;" />
+            </Border>
+            <TextBlock
+              Grid.Column="1"
+              VerticalAlignment="Center"
+              Style="{StaticResource SectionHeaderStyle}"
+              Text="{StaticResource Section.CpuTelemetry}" />
+            <Border
+              Grid.Column="2"
+              Style="{StaticResource CautionBadgeStyle}"
+              Visibility="{x:Bind ViewModel.IsTelemetryStale, Mode=OneWay, Converter={StaticResource BooleanToVisibilityConverter}}">
+              <StackPanel Orientation="Horizontal" Spacing="4">
+                <FontIcon
+                  FontFamily="Segoe Fluent Icons"
+                  FontSize="11"
+                  Foreground="{ThemeResource SemanticCautionBrush}"
+                  Glyph="&#xE7BA;" />
+                <TextBlock
+                  AutomationProperties.AutomationId="Monitor.TelemetryStale"
+                  Foreground="{ThemeResource SemanticCautionBrush}"
+                  Style="{StaticResource BadgeTextStyle}"
+                  Text="{StaticResource Status.TelemetryStale}" />
+              </StackPanel>
+            </Border>
+          </Grid>
+
+          <!-- CPU primary thermal & load bars -->
+          <Grid ColumnSpacing="14">
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="*" />
+              <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+
+            <StackPanel Spacing="6">
+              <Grid ColumnSpacing="6">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="*" />
+                  <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBlock
+                  VerticalAlignment="Bottom"
+                  Style="{StaticResource MetricLabelTextStyle}"
+                  Text="{StaticResource Metric.CpuTemperature}" />
+                <StackPanel Grid.Column="1" Orientation="Horizontal">
+                  <TextBlock
+                    Style="{StaticResource MetricValueTextStyle}"
+                    Text="{x:Bind ViewModel.CpuTemperatureText, Mode=OneWay, Converter={StaticResource MetricNumberPartConverter}}" />
+                  <TextBlock
+                    Style="{StaticResource MetricUnitTextStyle}"
+                    Text="{x:Bind ViewModel.CpuTemperatureText, Mode=OneWay, Converter={StaticResource MetricUnitPartConverter}}" />
+                </StackPanel>
+              </Grid>
+              <ProgressBar
+                AutomationProperties.Name="{StaticResource Metric.CpuTemperature}"
+                Foreground="{x:Bind ViewModel.CpuTemperatureValue, Mode=OneWay, Converter={StaticResource TemperatureToBandBrushConverter}}"
+                Maximum="100"
+                Style="{StaticResource TelemetryProgressBarStyle}"
+                Value="{x:Bind ViewModel.CpuTemperatureValue, Mode=OneWay}" />
             </StackPanel>
 
-            <StackPanel Grid.Row="1" Spacing="8">
-                <TextBlock Style="{StaticResource SectionTitleStyle}" Text="{StaticResource Section.GpuTelemetry}" />
-                <Border Style="{StaticResource ToolPanelStyle}">
-                    <Grid RowSpacing="12" ColumnSpacing="16">
-                        <Grid.RowDefinitions>
-                            <RowDefinition Height="Auto" />
-                            <RowDefinition Height="Auto" />
-                            <RowDefinition Height="Auto" />
-                        </Grid.RowDefinitions>
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="*" />
-                        </Grid.ColumnDefinitions>
-                        <StackPanel Spacing="4">
-                            <TextBlock Style="{StaticResource MetricLabelTextStyle}" Text="{StaticResource Metric.GpuTemperature}" />
-                            <TextBlock Style="{StaticResource MetricValueTextStyle}" Text="{x:Bind ViewModel.GpuTemperatureText, Mode=OneWay}" />
-                        </StackPanel>
-                        <StackPanel Grid.Column="1" Spacing="4">
-                            <TextBlock Style="{StaticResource MetricLabelTextStyle}" Text="{StaticResource Metric.GpuLoad}" />
-                            <TextBlock Style="{StaticResource MetricValueTextStyle}" Text="{x:Bind ViewModel.GpuLoadText, Mode=OneWay}" />
-                        </StackPanel>
-                        <StackPanel Grid.Row="1" Spacing="4">
-                            <TextBlock Style="{StaticResource MetricLabelTextStyle}" Text="{StaticResource Metric.GpuPower}" />
-                            <TextBlock Style="{StaticResource MetricValueTextStyle}" Text="{x:Bind ViewModel.GpuPowerText, Mode=OneWay}" />
-                        </StackPanel>
-                        <StackPanel Grid.Row="1" Grid.Column="1" Spacing="4">
-                            <TextBlock Style="{StaticResource MetricLabelTextStyle}" Text="{StaticResource Metric.GpuClock}" />
-                            <TextBlock Style="{StaticResource MetricValueTextStyle}" Text="{x:Bind ViewModel.GpuClockText, Mode=OneWay}" />
-                        </StackPanel>
-                        <StackPanel Grid.Row="2" Spacing="4">
-                            <TextBlock Style="{StaticResource MetricLabelTextStyle}" Text="{StaticResource Metric.GpuFan}" />
-                            <TextBlock Style="{StaticResource MetricValueTextStyle}" Text="{x:Bind ViewModel.GpuFanText, Mode=OneWay}" />
-                        </StackPanel>
-                    </Grid>
-                </Border>
+            <StackPanel Grid.Column="1" Spacing="6">
+              <Grid ColumnSpacing="6">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="*" />
+                  <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBlock
+                  VerticalAlignment="Bottom"
+                  Style="{StaticResource MetricLabelTextStyle}"
+                  Text="{StaticResource Metric.CpuLoad}" />
+                <StackPanel Grid.Column="1" Orientation="Horizontal">
+                  <TextBlock
+                    Style="{StaticResource MetricValueTextStyle}"
+                    Text="{x:Bind ViewModel.CpuLoadText, Mode=OneWay, Converter={StaticResource MetricNumberPartConverter}}" />
+                  <TextBlock
+                    Style="{StaticResource MetricUnitTextStyle}"
+                    Text="{x:Bind ViewModel.CpuLoadText, Mode=OneWay, Converter={StaticResource MetricUnitPartConverter}}" />
+                </StackPanel>
+              </Grid>
+              <ProgressBar
+                AutomationProperties.Name="{StaticResource Metric.CpuLoad}"
+                Maximum="100"
+                Style="{StaticResource TelemetryProgressBarStyle}"
+                Value="{x:Bind ViewModel.CpuLoadText, Mode=OneWay, Converter={StaticResource PercentStringToDoubleConverter}}" />
+            </StackPanel>
+          </Grid>
+
+          <!-- CPU secondary telemetry tiles -->
+          <Grid ColumnSpacing="8">
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="*" />
+              <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+
+            <Border Style="{StaticResource MetricTileStyle}">
+              <StackPanel Spacing="3">
+                <TextBlock Style="{StaticResource MetricLabelTextStyle}" Text="{StaticResource Metric.CpuClock}" />
+                <StackPanel Orientation="Horizontal">
+                  <TextBlock
+                    Style="{StaticResource CompactMetricValueStyle}"
+                    Text="{x:Bind ViewModel.CpuClockText, Mode=OneWay, Converter={StaticResource MetricNumberPartConverter}}" />
+                  <TextBlock
+                    Margin="3,0,0,1"
+                    FontSize="11"
+                    Style="{StaticResource MetricUnitTextStyle}"
+                    Text="{x:Bind ViewModel.CpuClockText, Mode=OneWay, Converter={StaticResource MetricUnitPartConverter}}" />
+                </StackPanel>
+              </StackPanel>
+            </Border>
+
+            <Border Grid.Column="1" Style="{StaticResource MetricTileStyle}">
+              <StackPanel Spacing="3">
+                <TextBlock Style="{StaticResource MetricLabelTextStyle}" Text="{StaticResource Metric.CpuFan}" />
+                <StackPanel Orientation="Horizontal">
+                  <TextBlock
+                    Style="{StaticResource CompactMetricValueStyle}"
+                    Text="{x:Bind ViewModel.CpuFanText, Mode=OneWay, Converter={StaticResource MetricNumberPartConverter}}" />
+                  <TextBlock
+                    Margin="3,0,0,1"
+                    FontSize="11"
+                    Style="{StaticResource MetricUnitTextStyle}"
+                    Text="{x:Bind ViewModel.CpuFanText, Mode=OneWay, Converter={StaticResource MetricUnitPartConverter}}" />
+                </StackPanel>
+              </StackPanel>
+            </Border>
+          </Grid>
+        </StackPanel>
+      </Border>
+
+      <!-- GPU telemetry card -->
+      <Border Grid.Row="1" Style="{StaticResource CardBorderStyle}">
+        <StackPanel Spacing="12">
+          <Grid ColumnSpacing="8">
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="Auto" />
+              <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+            <Border Style="{StaticResource CardHeaderIconBadgeStyle}">
+              <FontIcon
+                FontFamily="Segoe Fluent Icons"
+                FontSize="14"
+                Foreground="{ThemeResource AppBrandAccentBrush}"
+                Glyph="&#xE964;" />
+            </Border>
+            <TextBlock
+              Grid.Column="1"
+              VerticalAlignment="Center"
+              Style="{StaticResource SectionHeaderStyle}"
+              Text="{StaticResource Section.GpuTelemetry}" />
+          </Grid>
+
+          <!-- GPU primary thermal & load bars -->
+          <Grid ColumnSpacing="14">
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="*" />
+              <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+
+            <StackPanel Spacing="6">
+              <Grid ColumnSpacing="6">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="*" />
+                  <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBlock
+                  VerticalAlignment="Bottom"
+                  Style="{StaticResource MetricLabelTextStyle}"
+                  Text="{StaticResource Metric.GpuTemperature}" />
+                <StackPanel Grid.Column="1" Orientation="Horizontal">
+                  <TextBlock
+                    Style="{StaticResource MetricValueTextStyle}"
+                    Text="{x:Bind ViewModel.GpuTemperatureText, Mode=OneWay, Converter={StaticResource MetricNumberPartConverter}}" />
+                  <TextBlock
+                    Style="{StaticResource MetricUnitTextStyle}"
+                    Text="{x:Bind ViewModel.GpuTemperatureText, Mode=OneWay, Converter={StaticResource MetricUnitPartConverter}}" />
+                </StackPanel>
+              </Grid>
+              <ProgressBar
+                AutomationProperties.Name="{StaticResource Metric.GpuTemperature}"
+                Foreground="{x:Bind ViewModel.GpuTemperatureValue, Mode=OneWay, Converter={StaticResource TemperatureToBandBrushConverter}}"
+                Maximum="100"
+                Style="{StaticResource TelemetryProgressBarStyle}"
+                Value="{x:Bind ViewModel.GpuTemperatureValue, Mode=OneWay}" />
             </StackPanel>
 
-            <StackPanel Grid.Row="2" Spacing="8">
-                <TextBlock Style="{StaticResource SectionTitleStyle}" Text="{StaticResource Section.SystemTelemetry}" />
-                <Border Style="{StaticResource ToolPanelStyle}">
-                    <Grid RowSpacing="12" ColumnSpacing="16">
-                        <Grid.RowDefinitions>
-                            <RowDefinition Height="Auto" />
-                            <RowDefinition Height="Auto" />
-                            <RowDefinition Height="Auto" />
-                            <RowDefinition Height="Auto" />
-                        </Grid.RowDefinitions>
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="*" />
-                        </Grid.ColumnDefinitions>
-                        <StackPanel Spacing="4">
-                            <TextBlock Style="{StaticResource MetricLabelTextStyle}" Text="{StaticResource Metric.Memory}" />
-                            <TextBlock Style="{StaticResource MetricValueTextStyle}" Text="{x:Bind ViewModel.MemoryText, Mode=OneWay}" />
-                        </StackPanel>
-                        <StackPanel Grid.Column="1" Spacing="4">
-                            <TextBlock Style="{StaticResource MetricLabelTextStyle}" Text="{StaticResource Metric.Vram}" />
-                            <TextBlock Style="{StaticResource MetricValueTextStyle}" Text="{x:Bind ViewModel.VramText, Mode=OneWay}" />
-                        </StackPanel>
-                        <StackPanel Grid.Row="1" Spacing="4">
-                            <TextBlock Style="{StaticResource MetricLabelTextStyle}" Text="{StaticResource Metric.Battery}" />
-                            <TextBlock Style="{StaticResource MetricValueTextStyle}" Text="{x:Bind ViewModel.BatteryText, Mode=OneWay}" />
-                        </StackPanel>
-                        <StackPanel Grid.Row="1" Grid.Column="1" Spacing="4">
-                            <TextBlock Style="{StaticResource MetricLabelTextStyle}" Text="{StaticResource Metric.PowerSource}" />
-                            <TextBlock Style="{StaticResource MetricValueTextStyle}" Text="{x:Bind ViewModel.PowerSourceText, Mode=OneWay}" />
-                        </StackPanel>
-                        <StackPanel Grid.Row="2" Spacing="4">
-                            <TextBlock Style="{StaticResource MetricLabelTextStyle}" Text="{StaticResource Metric.RefreshRate}" />
-                            <TextBlock Style="{StaticResource MetricValueTextStyle}" Text="{x:Bind ViewModel.RefreshRateText, Mode=OneWay}" />
-                        </StackPanel>
-                        <StackPanel Grid.Row="2" Grid.Column="1" Spacing="4">
-                            <TextBlock Style="{StaticResource MetricLabelTextStyle}" Text="{StaticResource Section.OperatingMode}" />
-                            <TextBlock Style="{StaticResource MetricValueTextStyle}" Text="{x:Bind ViewModel.CurrentOperatingModeName, Mode=OneWay}" />
-                        </StackPanel>
-                        <StackPanel Grid.Row="3" Grid.ColumnSpan="2" Spacing="4">
-                            <TextBlock Style="{StaticResource MetricLabelTextStyle}" Text="{StaticResource Section.Fan}" />
-                            <TextBlock Style="{StaticResource MetricValueTextStyle}" Text="{x:Bind ViewModel.CurrentFanModeName, Mode=OneWay}" />
-                        </StackPanel>
-                    </Grid>
-                </Border>
+            <StackPanel Grid.Column="1" Spacing="6">
+              <Grid ColumnSpacing="6">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="*" />
+                  <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBlock
+                  VerticalAlignment="Bottom"
+                  Style="{StaticResource MetricLabelTextStyle}"
+                  Text="{StaticResource Metric.GpuLoad}" />
+                <StackPanel Grid.Column="1" Orientation="Horizontal">
+                  <TextBlock
+                    Style="{StaticResource MetricValueTextStyle}"
+                    Text="{x:Bind ViewModel.GpuLoadText, Mode=OneWay, Converter={StaticResource MetricNumberPartConverter}}" />
+                  <TextBlock
+                    Style="{StaticResource MetricUnitTextStyle}"
+                    Text="{x:Bind ViewModel.GpuLoadText, Mode=OneWay, Converter={StaticResource MetricUnitPartConverter}}" />
+                </StackPanel>
+              </Grid>
+              <ProgressBar
+                AutomationProperties.Name="{StaticResource Metric.GpuLoad}"
+                Maximum="100"
+                Style="{StaticResource TelemetryProgressBarStyle}"
+                Value="{x:Bind ViewModel.GpuLoadText, Mode=OneWay, Converter={StaticResource PercentStringToDoubleConverter}}" />
             </StackPanel>
-        </Grid>
-    </ScrollViewer>
+          </Grid>
+
+          <!-- GPU secondary telemetry tiles (balanced 3-up) -->
+          <Grid ColumnSpacing="8">
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="*" />
+              <ColumnDefinition Width="*" />
+              <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+
+            <Border Style="{StaticResource MetricTileStyle}">
+              <StackPanel Spacing="3">
+                <TextBlock Style="{StaticResource MetricLabelTextStyle}" Text="{StaticResource Metric.GpuPower}" />
+                <StackPanel Orientation="Horizontal">
+                  <TextBlock
+                    Style="{StaticResource CompactMetricValueStyle}"
+                    Text="{x:Bind ViewModel.GpuPowerText, Mode=OneWay, Converter={StaticResource MetricNumberPartConverter}}" />
+                  <TextBlock
+                    Margin="3,0,0,1"
+                    FontSize="11"
+                    Style="{StaticResource MetricUnitTextStyle}"
+                    Text="{x:Bind ViewModel.GpuPowerText, Mode=OneWay, Converter={StaticResource MetricUnitPartConverter}}" />
+                </StackPanel>
+              </StackPanel>
+            </Border>
+
+            <Border Grid.Column="1" Style="{StaticResource MetricTileStyle}">
+              <StackPanel Spacing="3">
+                <TextBlock Style="{StaticResource MetricLabelTextStyle}" Text="{StaticResource Metric.GpuClock}" />
+                <StackPanel Orientation="Horizontal">
+                  <TextBlock
+                    Style="{StaticResource CompactMetricValueStyle}"
+                    Text="{x:Bind ViewModel.GpuClockText, Mode=OneWay, Converter={StaticResource MetricNumberPartConverter}}" />
+                  <TextBlock
+                    Margin="3,0,0,1"
+                    FontSize="11"
+                    Style="{StaticResource MetricUnitTextStyle}"
+                    Text="{x:Bind ViewModel.GpuClockText, Mode=OneWay, Converter={StaticResource MetricUnitPartConverter}}" />
+                </StackPanel>
+              </StackPanel>
+            </Border>
+
+            <Border Grid.Column="2" Style="{StaticResource MetricTileStyle}">
+              <StackPanel Spacing="3">
+                <TextBlock Style="{StaticResource MetricLabelTextStyle}" Text="{StaticResource Metric.GpuFan}" />
+                <StackPanel Orientation="Horizontal">
+                  <TextBlock
+                    Style="{StaticResource CompactMetricValueStyle}"
+                    Text="{x:Bind ViewModel.GpuFanText, Mode=OneWay, Converter={StaticResource MetricNumberPartConverter}}" />
+                  <TextBlock
+                    Margin="3,0,0,1"
+                    FontSize="11"
+                    Style="{StaticResource MetricUnitTextStyle}"
+                    Text="{x:Bind ViewModel.GpuFanText, Mode=OneWay, Converter={StaticResource MetricUnitPartConverter}}" />
+                </StackPanel>
+              </StackPanel>
+            </Border>
+          </Grid>
+        </StackPanel>
+      </Border>
+
+      <!-- System telemetry card -->
+      <Border Grid.Row="2" Style="{StaticResource CardBorderStyle}">
+        <StackPanel Spacing="12">
+          <Grid ColumnSpacing="8">
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="Auto" />
+              <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+            <Border Style="{StaticResource CardHeaderIconBadgeStyle}">
+              <FontIcon
+                FontFamily="Segoe Fluent Icons"
+                FontSize="14"
+                Foreground="{ThemeResource AppBrandAccentBrush}"
+                Glyph="&#xE770;" />
+            </Border>
+            <TextBlock
+              Grid.Column="1"
+              VerticalAlignment="Center"
+              Style="{StaticResource SectionHeaderStyle}"
+              Text="{StaticResource Section.SystemTelemetry}" />
+          </Grid>
+
+          <!-- Memory & VRAM utilization bars -->
+          <Grid ColumnSpacing="14">
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="*" />
+              <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+
+            <StackPanel Spacing="6">
+              <Grid ColumnSpacing="6">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="*" />
+                  <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBlock
+                  VerticalAlignment="Bottom"
+                  Style="{StaticResource MetricLabelTextStyle}"
+                  Text="{StaticResource Metric.Memory}" />
+                <TextBlock
+                  Grid.Column="1"
+                  Style="{StaticResource CompactMetricValueStyle}"
+                  Text="{x:Bind ViewModel.MemoryText, Mode=OneWay}" />
+              </Grid>
+              <ProgressBar
+                AutomationProperties.Name="{StaticResource Metric.Memory}"
+                Maximum="100"
+                Style="{StaticResource TelemetryProgressBarStyle}"
+                Value="{x:Bind ViewModel.MemoryText, Mode=OneWay, Converter={StaticResource PairUsageToPercentConverter}}" />
+            </StackPanel>
+
+            <StackPanel Grid.Column="1" Spacing="6">
+              <Grid ColumnSpacing="6">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="*" />
+                  <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBlock
+                  VerticalAlignment="Bottom"
+                  Style="{StaticResource MetricLabelTextStyle}"
+                  Text="{StaticResource Metric.Vram}" />
+                <TextBlock
+                  Grid.Column="1"
+                  Style="{StaticResource CompactMetricValueStyle}"
+                  Text="{x:Bind ViewModel.VramText, Mode=OneWay}" />
+              </Grid>
+              <ProgressBar
+                AutomationProperties.Name="{StaticResource Metric.Vram}"
+                Maximum="100"
+                Style="{StaticResource TelemetryProgressBarStyle}"
+                Value="{x:Bind ViewModel.VramText, Mode=OneWay, Converter={StaticResource PairUsageToPercentConverter}}" />
+            </StackPanel>
+          </Grid>
+
+          <!-- Battery & power row -->
+          <Grid ColumnSpacing="14">
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="*" />
+              <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+
+            <StackPanel Spacing="6">
+              <Grid ColumnSpacing="6">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="*" />
+                  <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBlock
+                  VerticalAlignment="Bottom"
+                  Style="{StaticResource MetricLabelTextStyle}"
+                  Text="{StaticResource Metric.Battery}" />
+                <StackPanel Grid.Column="1" Orientation="Horizontal">
+                  <TextBlock
+                    Style="{StaticResource CompactMetricValueStyle}"
+                    Text="{x:Bind ViewModel.BatteryText, Mode=OneWay, Converter={StaticResource MetricNumberPartConverter}}" />
+                  <TextBlock
+                    Margin="3,0,0,1"
+                    FontSize="11"
+                    Style="{StaticResource MetricUnitTextStyle}"
+                    Text="{x:Bind ViewModel.BatteryText, Mode=OneWay, Converter={StaticResource MetricUnitPartConverter}}" />
+                </StackPanel>
+              </Grid>
+              <ProgressBar
+                AutomationProperties.Name="{StaticResource Metric.Battery}"
+                Maximum="100"
+                Style="{StaticResource TelemetryProgressBarStyle}"
+                Value="{x:Bind ViewModel.BatteryPercentValue, Mode=OneWay}" />
+            </StackPanel>
+
+            <StackPanel
+              Grid.Column="1"
+              VerticalAlignment="Center"
+              Spacing="4">
+              <TextBlock Style="{StaticResource MetricLabelTextStyle}" Text="{StaticResource Metric.PowerSource}" />
+              <Border HorizontalAlignment="Left" Style="{StaticResource NeutralBadgeStyle}">
+                <TextBlock
+                  Foreground="{ThemeResource TextFillColorPrimaryBrush}"
+                  Style="{StaticResource BadgeTextStyle}"
+                  Text="{x:Bind ViewModel.PowerSourceText, Mode=OneWay}" />
+              </Border>
+            </StackPanel>
+          </Grid>
+
+          <Border Style="{StaticResource SectionDividerStyle}" />
+
+          <!-- Active state strip (balanced 3-up) -->
+          <Grid ColumnSpacing="8">
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="*" />
+              <ColumnDefinition Width="*" />
+              <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+
+            <Border Style="{StaticResource MetricTileStyle}">
+              <StackPanel Spacing="3">
+                <TextBlock Style="{StaticResource MetricLabelTextStyle}" Text="{StaticResource Metric.RefreshRate}" />
+                <StackPanel Orientation="Horizontal">
+                  <TextBlock
+                    Style="{StaticResource CompactMetricValueStyle}"
+                    Text="{x:Bind ViewModel.RefreshRateText, Mode=OneWay, Converter={StaticResource MetricNumberPartConverter}}" />
+                  <TextBlock
+                    Margin="3,0,0,1"
+                    FontSize="11"
+                    Style="{StaticResource MetricUnitTextStyle}"
+                    Text="{x:Bind ViewModel.RefreshRateText, Mode=OneWay, Converter={StaticResource MetricUnitPartConverter}}" />
+                </StackPanel>
+              </StackPanel>
+            </Border>
+
+            <Border Grid.Column="1" Style="{StaticResource MetricTileStyle}">
+              <StackPanel Spacing="3">
+                <TextBlock Style="{StaticResource MetricLabelTextStyle}" Text="{StaticResource Section.OperatingMode}" />
+                <TextBlock
+                  Style="{StaticResource CompactMetricValueStyle}"
+                  Text="{x:Bind ViewModel.CurrentOperatingModeName, Mode=OneWay}"
+                  TextTrimming="CharacterEllipsis" />
+              </StackPanel>
+            </Border>
+
+            <Border Grid.Column="2" Style="{StaticResource MetricTileStyle}">
+              <StackPanel Spacing="3">
+                <TextBlock Style="{StaticResource MetricLabelTextStyle}" Text="{StaticResource Section.Fan}" />
+                <TextBlock
+                  Style="{StaticResource CompactMetricValueStyle}"
+                  Text="{x:Bind ViewModel.CurrentFanModeName, Mode=OneWay}"
+                  TextTrimming="CharacterEllipsis" />
+              </StackPanel>
+            </Border>
+          </Grid>
+        </StackPanel>
+      </Border>
+    </Grid>
+  </ScrollViewer>
 </Page>
