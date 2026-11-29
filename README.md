@@ -109,17 +109,17 @@ The publish directory must be kept intact — copying only `PredatorLite.exe` is
 Build Stable, RC, or Beta release assets locally:
 
 ```powershell
-.\build\prepare-release.ps1 -Version 1.1.0 -Channel Stable
-.\build\prepare-release.ps1 -Version 1.1.0 -Channel RC -Iteration 1
-.\build\prepare-release.ps1 -Version 1.1.0 -Channel Beta -Iteration 1
+.\build\prepare-release.ps1 -Version 1.2.0 -Channel Stable
+.\build\prepare-release.ps1 -Version 1.2.0 -Channel RC -Iteration 1
+.\build\prepare-release.ps1 -Version 1.2.0 -Channel Beta -Iteration 1
 ```
 
 The script produces four assets for the given version in `publish\release`. For RC 1:
 
-- `PredatorLite-1.1.0-rc.1-win-x64-portable.zip`
-- `PredatorLite-1.1.0-rc.1-win-x64-portable.zip.sha256`
-- `PredatorLite-Setup-1.1.0-rc.1-win-x64.exe`
-- `PredatorLite-Setup-1.1.0-rc.1-win-x64.exe.sha256`
+- `PredatorLite-1.2.0-rc.1-win-x64-portable.zip`
+- `PredatorLite-1.2.0-rc.1-win-x64-portable.zip.sha256`
+- `PredatorLite-Setup-1.2.0-rc.1-win-x64.exe`
+- `PredatorLite-Setup-1.2.0-rc.1-win-x64.exe.sha256`
 
 Release assets use the framework-dependent ReadyToRun portable directory and a standard-user installer. Target machines need .NET 10 Runtime x64, Windows App Runtime 2.3 x64, and native x64 Windows 11 24H2 (build 26100+). Windows may show a SmartScreen reputation prompt on first run of a new release; verify assets with the corresponding `.sha256` file both before and after release.
 
@@ -129,7 +129,7 @@ Inno Setup local installer test package:
 .\build\build-installer.ps1 -SkipSigning
 ```
 
-Output: `artifacts\installer\unsigned\PredatorLite-Setup-1.1.0-win-x64-unsigned.exe`. Internal test payloads and packages live in the ignored `artifacts` directory and never read or write `publish`; that path is used only by signing gates and is not a release entry point. Public-repository Actions artifacts cannot serve as an internal distribution channel, so the `build` workflow only verifies the build and the RC installer without uploading downloadable artifacts.
+Output: `artifacts\installer\unsigned\PredatorLite-Setup-1.2.0-win-x64-unsigned.exe`. Internal test payloads and packages live in the ignored `artifacts` directory and never read or write `publish`; that path is used only by signing gates and is not a release entry point. Public-repository Actions artifacts cannot serve as an internal distribution channel, so the `build` workflow only verifies the build and the RC installer without uploading downloadable artifacts.
 
 `.github\workflows\release.yml` runs only manually from the Actions page and requires choosing a channel:
 
