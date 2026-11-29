@@ -71,6 +71,9 @@
     <sys:String x:Key="Section.GpuTelemetry">GPU</sys:String>
     <sys:String x:Key="Section.SystemTelemetry">系统</sys:String>
     <sys:String x:Key="Section.Advanced">高级</sys:String>
+    <sys:String x:Key="Section.General">常规</sys:String>
+    <sys:String x:Key="Section.Automation">自动化与快捷操作</sys:String>
+    <sys:String x:Key="Section.About">关于</sys:String>
     <sys:String x:Key="OperatingMode.Silent">安静</sys:String>
     <sys:String x:Key="OperatingMode.Balanced">均衡</sys:String>
     <sys:String x:Key="OperatingMode.Performance">性能</sys:String>
@@ -161,6 +164,10 @@
     <sys:String x:Key="Label.StartMode">启动方式</sys:String>
     <sys:String x:Key="Label.SafetyEndpoint">安全端点</sys:String>
     <sys:String x:Key="Label.Telemetry">遥测</sys:String>
+    <sys:String x:Key="Label.ServiceConflicts">冲突服务管理</sys:String>
+    <sys:String x:Key="Label.LogsAndDiagnostics">日志与诊断包</sys:String>
+    <sys:String x:Key="Label.TemperatureUnit">温度 (°C)</sys:String>
+    <sys:String x:Key="Label.SpeedUnit">转速 (%)</sys:String>
     <sys:String x:Key="Action.Apply">应用</sys:String>
     <sys:String x:Key="Action.ApplyCurve">启用自定义曲线</sys:String>
     <sys:String x:Key="Action.Refresh">刷新</sys:String>
@@ -209,6 +216,7 @@
     <sys:String x:Key="State.On">开</sys:String>
     <sys:String x:Key="Status.Active">运行中</sys:String>
     <sys:String x:Key="Status.Standby">待命</sys:String>
+    <sys:String x:Key="Status.FanGuardProtected">风扇守护运行中</sys:String>
     <sys:String x:Key="Confirm.Mux">切换到“{0}”需要重新启动 Windows。是否继续？</sys:String>
     <sys:String x:Key="Confirm.DisableServices">将以管理员身份停用已识别的冲突服务，并备份它们的启动方式。是否继续？</sys:String>
     <sys:String x:Key="Confirm.UpdateAvailable">发现 PredatorLite {0}，当前版本为 {1}。是否下载该正式版、验证 SHA-256 后启动安装程序？</sys:String>
@@ -216,4 +224,5 @@
     <sys:String x:Key="Tip.Close">隐藏到托盘</sys:String>
     <sys:String x:Key="Tip.PickColor">选择颜色</sys:String>
     <sys:String x:Key="Tip.Refresh">刷新服务状态</sys:String>
+    <sys:String x:Key="Tip.SafetyEndpointLocked">出于散热安全考虑，固定为 95°C / 100%</sys:String>
 </ResourceDictionary>

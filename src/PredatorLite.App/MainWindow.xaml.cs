@@ -245,10 +245,15 @@ public sealed partial class MainWindow : Window, IDisposable
 
     private void ApplyDeferredWindowChrome()
     {
-        SystemBackdrop = DesktopAcrylicController.IsSupported()
-            ? new DesktopAcrylicBackdrop()
-            : new MicaBackdrop { Kind = MicaKind.BaseAlt };
-        WindowHost.Background = null;
+        SystemBackdrop = MicaController.IsSupported()
+            ? new MicaBackdrop { Kind = MicaKind.BaseAlt }
+            : DesktopAcrylicController.IsSupported()
+                ? new DesktopAcrylicBackdrop()
+                : null;
+        if (SystemBackdrop is not null)
+        {
+            WindowHost.Background = null;
+        }
 
         string iconPath = Path.Combine(AppContext.BaseDirectory, "Assets", "PredatorLiteFluent.ico");
         if (File.Exists(iconPath))
