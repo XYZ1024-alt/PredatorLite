@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Text.Json.Nodes;
 using PredatorLite.Core.Abstractions;
 using PredatorLite.Core.Models;
@@ -9,7 +10,12 @@ namespace PredatorLite.Platform.Windows;
 
 public sealed class PredatorPlatform : IPredatorPlatform
 {
-    private static readonly TimeSpan BackendRetryTimeout = TimeSpan.FromSeconds(10);
+    private const int VersionProbeTimeoutMs = 500;
+    private const int OptionalCapabilityProbeTimeoutMs = 500;
+    private const int Backlight30sWriteTimeoutMs = 800;
+    private const int LogoLightingDeviceId = 4;
+
+    private static readonly TimeSpan DefaultBackendRetryTimeout = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan BackendInitialDelay = TimeSpan.FromMilliseconds(250);
     private static readonly TimeSpan BackendMaximumDelay = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan ServiceStateRefreshInterval = TimeSpan.FromSeconds(10);
@@ -19,8 +25,16 @@ public sealed class PredatorPlatform : IPredatorPlatform
     private readonly AcerServiceClient _service;
     private readonly AcerSystemMonitorClient _systemMonitor;
     private readonly AcerWmiClient _wmi;
+    private readonly AcerCareCenterClient _careCenter;
     private readonly IAppLogger _logger;
     private readonly IFanGuardOwnership? _fanGuardOwnership;
+    private readonly Func<DeviceIdentity> _identityReader;
+    private readonly Func<(bool? IsOnAcPower, int? BatteryPercent)> _powerStatusReader;
+    private readonly Func<IReadOnlyList<int>> _refreshRatesReader;
+    private readonly Func<int?> _currentRefreshRateReader;
+    private readonly bool _skipWmiProbes;
+    private readonly bool _skipBatteryWmiProbe;
+    private readonly TimeSpan _backendRetryTimeout;
     private readonly SemaphoreSlim _operationGate = new(1, 1);
     private readonly SemaphoreSlim _probeGate = new(1, 1);
     private readonly WindowsCpuTelemetryReader _windowsCpuTelemetry;
@@ -31,10 +45,19 @@ public sealed class PredatorPlatform : IPredatorPlatform
     private DeviceCapabilities? _capabilities;
     private PlatformStartupState? _startupState;
     private AcerMonitorTelemetry? _initialAcerTelemetry;
+    private AcerAgentCapabilities _agentCapabilities = AcerAgentCapabilities.Empty;
+    private WmiClassProbeResult? _cachedBatteryWmiProbe;
+    private IReadOnlyList<WmiClassProbeResult> _cachedWmiProbes = [];
+    private IReadOnlyList<string> _cachedDiscoveredWmiClasses = [];
+    private bool _serviceReachable;
+    private bool _serviceOperatingModeAvailable;
+    private bool _connectedDevicesProbed;
+    private bool _keyboardTimeoutUsesService;
     private OperatingMode? _operatingMode;
     private OperatingMode? _startupObservedOperatingMode;
     private bool _startupObservationAvailable;
     private GpuMuxMode? _gpuMuxMode;
+    private int? _observedRawGpuMode;
     private FanMode? _fanMode;
     private bool _fanWriteOwned;
     private DateTimeOffset _nextServiceStateRefresh = DateTimeOffset.MinValue;
@@ -48,12 +71,50 @@ public sealed class PredatorPlatform : IPredatorPlatform
     public PredatorPlatform(
         IAppLogger logger,
         IFanGuardOwnership? fanGuardOwnership = null)
+        : this(
+            logger,
+            new AcerServiceClient(logger),
+            new AcerSystemMonitorClient(logger),
+            new AcerWmiClient(logger),
+            new AcerCareCenterClient(logger),
+            fanGuardOwnership)
     {
+    }
+
+    internal PredatorPlatform(
+        IAppLogger logger,
+        AcerServiceClient service,
+        AcerSystemMonitorClient systemMonitor,
+        AcerWmiClient wmi,
+        AcerCareCenterClient careCenter,
+        IFanGuardOwnership? fanGuardOwnership = null,
+        Func<DeviceIdentity>? identityReader = null,
+        Func<(bool? IsOnAcPower, int? BatteryPercent)>? powerStatusReader = null,
+        Func<IReadOnlyList<int>>? refreshRatesReader = null,
+        Func<int?>? currentRefreshRateReader = null,
+        bool skipWmiProbes = false,
+        bool skipBatteryWmiProbe = false,
+        TimeSpan? backendRetryTimeout = null)
+    {
+        ArgumentNullException.ThrowIfNull(logger);
+        ArgumentNullException.ThrowIfNull(service);
+        ArgumentNullException.ThrowIfNull(systemMonitor);
+        ArgumentNullException.ThrowIfNull(wmi);
+        ArgumentNullException.ThrowIfNull(careCenter);
+
         _logger = logger;
         _fanGuardOwnership = fanGuardOwnership;
-        _service = new AcerServiceClient(logger);
-        _systemMonitor = new AcerSystemMonitorClient(logger);
-        _wmi = new AcerWmiClient(logger);
+        _service = service;
+        _systemMonitor = systemMonitor;
+        _wmi = wmi;
+        _careCenter = careCenter;
+        _identityReader = identityReader ?? SystemIdentityReader.Read;
+        _powerStatusReader = powerStatusReader ?? PowerStatusReader.Read;
+        _refreshRatesReader = refreshRatesReader ?? DisplayController.GetSupportedRefreshRates;
+        _currentRefreshRateReader = currentRefreshRateReader ?? DisplayController.GetCurrentRefreshRate;
+        _skipWmiProbes = skipWmiProbes;
+        _skipBatteryWmiProbe = skipBatteryWmiProbe;
+        _backendRetryTimeout = backendRetryTimeout ?? DefaultBackendRetryTimeout;
         _windowsCpuTelemetry = new WindowsCpuTelemetryReader(logger);
     }
 
@@ -68,12 +129,14 @@ public sealed class PredatorPlatform : IPredatorPlatform
             }
 
             Stopwatch stopwatch = Stopwatch.StartNew();
-            Task<DeviceIdentity> identityTask = Task.Run(SystemIdentityReader.Read, cancellationToken);
+            Task<DeviceIdentity> identityTask = Task.Run(_identityReader, cancellationToken);
             Task<AcerResponse?> serviceModeTask = TryQueryAsync(
                 AcerProtocol.OperatingMode,
                 cancellationToken);
-            Task<OperatingMode?> wmiModeTask = _wmi.ReadOperatingModeAsync(cancellationToken);
-            (bool? onAcPower, int? batteryPercent) = PowerStatusReader.Read();
+            Task<OperatingMode?> wmiModeTask = _skipWmiProbes
+                ? Task.FromResult<OperatingMode?>(null)
+                : _wmi.ReadOperatingModeAsync(cancellationToken);
+            (bool? onAcPower, int? batteryPercent) = _powerStatusReader();
 
             await Task.WhenAll(identityTask, serviceModeTask, wmiModeTask).ConfigureAwait(false);
             DeviceIdentity identity = await identityTask.ConfigureAwait(false);
@@ -92,7 +155,10 @@ public sealed class PredatorPlatform : IPredatorPlatform
             }
 
             bool validated = HasTargetProfile(identity);
-            if (!serviceAvailable && !wmiAvailable)
+            bool shouldRetryStartup = !serviceAvailable &&
+                !wmiAvailable &&
+                (serviceMode is null || serviceMode.Result is 1 or 2);
+            if (shouldRetryStartup)
             {
                 serviceMode = await RetryStartupServiceModeAsync(stopwatch, cancellationToken)
                     .ConfigureAwait(false);
@@ -103,10 +169,13 @@ public sealed class PredatorPlatform : IPredatorPlatform
                 }
             }
 
+            _serviceReachable = serviceMode is not null;
+            _serviceOperatingModeAvailable = serviceAvailable;
             DeviceCapabilities capabilities = CreateCapabilities(
                 identity,
                 serviceAvailable,
-                wmiAvailable);
+                wmiAvailable,
+                serviceOperatingModeAvailable: serviceAvailable);
             _capabilities = capabilities;
             _startupState = new PlatformStartupState(
                 capabilities,
@@ -114,7 +183,17 @@ public sealed class PredatorPlatform : IPredatorPlatform
                 _operatingMode);
             _logger.Info(
                 $"Startup control probe completed in {stopwatch.ElapsedMilliseconds} ms: " +
-                $"AcerService={serviceAvailable}, WMI={wmiAvailable}, validated={validated}.");
+                $"AcerService={serviceAvailable}, WMI={wmiAvailable}, AuthMode={_service.CurrentAuthMode}, " +
+                $"UsingAes={_service.UsingAes}, validated={validated}.");
+            if (!serviceAvailable && !wmiAvailable)
+            {
+                bool controlPortListening = _service.IsPortListening();
+                _logger.Info(
+                    $"Startup control probe: Port {AcerProtocol.CommandPort} is " +
+                    $"{(controlPortListening ? "LISTENING" : "NOT listening")} " +
+                    $"(AuthMode={_service.CurrentAuthMode}, UsingAes={_service.UsingAes}).");
+            }
+
             return _startupState;
         }
         finally
@@ -137,47 +216,74 @@ public sealed class PredatorPlatform : IPredatorPlatform
             }
 
             Stopwatch stopwatch = Stopwatch.StartNew();
+            DeviceIdentity identity = startup.Capabilities.Device;
+            HardwareTargetProfile? profile = ResolveTargetProfile(identity);
+            bool isValidatedTarget = HasTargetProfile(identity);
+
             Task<AcerMonitorTelemetry?> systemMonitorTask = _systemMonitor.ReadAsync(cancellationToken);
-            Task<(bool Available, bool? Enabled)> batteryTask = ProbeBatteryAsync(cancellationToken);
+            Task<BatteryProbeResult> batteryTask = ProbeBatteryAsync(cancellationToken);
             Task<IReadOnlyList<int>> refreshRatesTask = Task.Run(
-                DisplayController.GetSupportedRefreshRates,
+                _refreshRatesReader,
                 cancellationToken);
             Task<ServiceProbeResult> serviceTask = ProbeServiceCapabilitiesAsync(
                 startup.Capabilities.AcerServiceAvailable,
-                ResolveTargetProfile(startup.Capabilities.Device),
+                profile,
                 cancellationToken);
 
             ServiceProbeResult service = await serviceTask.ConfigureAwait(false);
             AcerMonitorTelemetry? initialTelemetry = await systemMonitorTask.ConfigureAwait(false);
-            (bool batteryAvailable, bool? chargeLimitEnabled) = await batteryTask.ConfigureAwait(false);
+            BatteryProbeResult battery = await batteryTask.ConfigureAwait(false);
             IReadOnlyList<int> refreshRates = await refreshRatesTask.ConfigureAwait(false);
+
+            _cachedBatteryWmiProbe = battery.WmiProbe;
+            _agentCapabilities = service.Capabilities;
+            _serviceOperatingModeAvailable = service.OperatingModeAvailable;
+            _connectedDevicesProbed = service.ConnectedDevicesProbed;
+
             bool serviceAvailable = service.ServiceAvailable;
             bool wmiAvailable = startup.Capabilities.AcerWmiAvailable;
-            DeviceIdentity identity = startup.Capabilities.Device;
-            HardwareTargetProfile? profile = ResolveTargetProfile(identity);
+            bool batteryWmiAvailable = battery.BatteryWmiAvailable;
+            bool careCenterAvailable = battery.CareCenterAvailable;
             HardwareWriteBlockReason writeBlockReason = GetWriteBlockReason(
                 serviceAvailable,
-                wmiAvailable);
+                wmiAvailable,
+                careCenterAvailable,
+                batteryWmiAvailable);
+            bool operatingModeAvailable = HasControl(profile, HardwareControlCapabilities.OperatingMode) &&
+                (service.OperatingModeAvailable || wmiAvailable);
+            bool batteryControlAvailable = HasControl(profile, HardwareControlCapabilities.BatteryHealth) &&
+                (batteryWmiAvailable || careCenterAvailable);
+            bool lightingAvailable = HasControl(profile, HardwareControlCapabilities.Lighting) &&
+                service.Lighting?.IsSuccess == true;
+            bool logoLightingAvailable = ResolveLogoLightingAvailable(
+                lightingAvailable,
+                service.Capabilities.LogoDeviceSupported,
+                isValidatedTarget);
+            bool fanControlAvailable = HasControl(profile, HardwareControlCapabilities.FanControl) &&
+                (service.Fan?.IsSuccess == true || wmiAvailable);
+            bool gpuMuxAvailable = HasControl(profile, HardwareControlCapabilities.GpuMux) &&
+                service.Gpu?.IsSuccess == true;
 
             _capabilities = new DeviceCapabilities
             {
                 Device = identity,
                 TargetProfileId = profile?.Id,
-                IsValidatedTarget = HardwareTargetProfileCatalog.TryResolve(identity, out _),
+                IsValidatedTarget = isValidatedTarget,
                 AuthorizedControls = profile?.AuthorizedControls ?? HardwareControlCapabilities.None,
                 WriteBlockReason = writeBlockReason,
                 CompatibilityMessage = GetCompatibilityMessage(identity, writeBlockReason),
                 AcerServiceAvailable = serviceAvailable,
                 AcerWmiAvailable = wmiAvailable,
                 AcerSystemMonitorAvailable = initialTelemetry?.HasPrimaryTelemetry == true,
-                BatteryControlAvailable = batteryAvailable && HasControl(profile, HardwareControlCapabilities.BatteryHealth),
-                ChargeLimitEnabled = chargeLimitEnabled,
-                LightingAvailable = HasControl(profile, HardwareControlCapabilities.Lighting) &&
-                    service.Lighting?.IsSuccess == true,
-                FanControlAvailable = HasControl(profile, HardwareControlCapabilities.FanControl) &&
-                    (service.Fan?.IsSuccess == true || wmiAvailable),
-                GpuMuxAvailable = HasControl(profile, HardwareControlCapabilities.GpuMux) &&
-                    service.Gpu?.IsSuccess == true,
+                AcerCareCenterAvailable = careCenterAvailable,
+                BatteryWmiAvailable = batteryWmiAvailable,
+                BatteryControlAvailable = batteryControlAvailable,
+                ChargeLimitEnabled = battery.ChargeLimitEnabled,
+                OperatingModeAvailable = operatingModeAvailable,
+                LightingAvailable = lightingAvailable,
+                LogoLightingAvailable = logoLightingAvailable,
+                FanControlAvailable = fanControlAvailable,
+                GpuMuxAvailable = gpuMuxAvailable,
                 RefreshRates = refreshRates,
                 DeviceSettings = service.DeviceSettings
             };
@@ -191,6 +297,10 @@ public sealed class PredatorPlatform : IPredatorPlatform
             _fullProbeCompleted = true;
             _logger.Info($"Capability probe completed in {stopwatch.ElapsedMilliseconds} ms: " +
                 $"{identity.Model}, BIOS {identity.BiosVersion}, AcerService={serviceAvailable}, " +
+                $"AuthMode={_service.CurrentAuthMode}, UsingAes={_service.UsingAes}, " +
+                $"OperatingMode={operatingModeAvailable}, Fan={fanControlAvailable}, " +
+                $"Lighting={lightingAvailable}, Logo={logoLightingAvailable}, GpuMux={gpuMuxAvailable}, " +
+                $"BatteryWmi={batteryWmiAvailable}, CareCenter={careCenterAvailable}, " +
                 $"AcerSystemMonitor={_capabilities.AcerSystemMonitorAvailable}, " +
                 $"WMI={wmiAvailable}, validated={_capabilities.IsValidatedTarget}.");
             return _capabilities;
@@ -235,13 +345,13 @@ public sealed class PredatorPlatform : IPredatorPlatform
             wmiTelemetry,
             extra,
             await windowsCpuTask.ConfigureAwait(false));
-        (bool? onAc, int? batteryPercent) = PowerStatusReader.Read();
+        (bool? onAc, int? batteryPercent) = _powerStatusReader();
 
         return telemetry with
         {
             BatteryPercent = batteryPercent,
             IsOnAcPower = onAc,
-            DisplayRefreshRate = DisplayController.GetCurrentRefreshRate(),
+            DisplayRefreshRate = _currentRefreshRateReader(),
             OperatingMode = _operatingMode,
             GpuMuxMode = _gpuMuxMode,
             FanMode = _fanMode
@@ -305,14 +415,15 @@ public sealed class PredatorPlatform : IPredatorPlatform
     public async Task<IReadOnlyDictionary<DeviceSettingId, DeviceSettingState>> ReadDeviceSettingsAsync(
         CancellationToken cancellationToken = default)
     {
-        bool serviceAvailable = _capabilities?.AcerServiceAvailable ??
+        bool serviceReachable = _capabilities?.AcerServiceAvailable == true ||
+            _serviceReachable ||
             await _service.IsAvailableAsync(cancellationToken).ConfigureAwait(false);
         HardwareTargetProfile? profile = _capabilities is null
             ? null
             : ResolveTargetProfile(_capabilities.Device);
         Dictionary<DeviceSettingId, DeviceSettingState> states =
             await QueryDeviceSettingsCoreAsync(
-                serviceAvailable,
+                serviceReachable,
                 profile,
                 cancellationToken).ConfigureAwait(false);
         if (_capabilities is not null)
@@ -360,6 +471,17 @@ public sealed class PredatorPlatform : IPredatorPlatform
             return blocked;
         }
 
+        if (_capabilities?.OperatingModeAvailable != true)
+        {
+            if (ensureCurrentState)
+            {
+                _startupObservationAvailable = false;
+                _startupObservedOperatingMode = null;
+            }
+
+            return ApplyResult.Unsupported("Operating mode control is not available.");
+        }
+
         await _operationGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
@@ -385,7 +507,7 @@ public sealed class PredatorPlatform : IPredatorPlatform
                 return ApplyResult.Success($"Operating mode {mode} is already active.");
             }
 
-            if (_capabilities!.AcerServiceAvailable)
+            if (_capabilities.AcerServiceAvailable && _serviceOperatingModeAvailable)
             {
                 AcerResponse response = await _service.SetAsync(
                     AcerProtocol.OperatingMode,
@@ -449,6 +571,11 @@ public sealed class PredatorPlatform : IPredatorPlatform
             return blocked;
         }
 
+        if (_capabilities?.FanControlAvailable != true)
+        {
+            return ApplyResult.Unsupported("Fan control is not available.");
+        }
+
         if (mode == FanMode.Custom && _operatingMode is OperatingMode.Silent or OperatingMode.Eco)
         {
             return ApplyResult.Unsupported("Custom fan control is disabled in Silent and Eco modes.");
@@ -472,9 +599,13 @@ public sealed class PredatorPlatform : IPredatorPlatform
                 }
             }
 
-            if (_capabilities!.AcerServiceAvailable)
+            if (_capabilities.AcerServiceAvailable)
             {
-                JsonObject parameters = CreateFanParameters(mode, cpu, gpu);
+                JsonObject parameters = CreateFanParameters(
+                    mode,
+                    cpu,
+                    gpu,
+                    _agentCapabilities.SupportedFans);
                 AcerResponse response = await _service.SetAsync(
                     AcerProtocol.FanControl,
                     parameters,
@@ -587,14 +718,18 @@ public sealed class PredatorPlatform : IPredatorPlatform
         try
         {
             GpuMuxMode? previous = _gpuMuxMode;
+            int wireMode = AcerControlStateParser.ResolveGpuWireMode(
+                mode,
+                _agentCapabilities.GpuModeCapabilityMask,
+                _observedRawGpuMode);
             AcerResponse response = await _service.SetAsync(
                 AcerProtocol.GpuMode,
-                new JsonObject { ["mode"] = (int)mode },
+                new JsonObject { ["mode"] = wireMode },
                 cancellationToken).ConfigureAwait(false);
             bool verified = response.IsSuccess && await VerifyIntAsync(
                 AcerProtocol.GpuMode,
                 "mode",
-                (int)mode,
+                wireMode,
                 cancellationToken).ConfigureAwait(false);
             if (!verified)
             {
@@ -602,6 +737,7 @@ public sealed class PredatorPlatform : IPredatorPlatform
             }
 
             _gpuMuxMode = mode;
+            _observedRawGpuMode = wireMode;
             bool changed = !previous.HasValue || previous.Value != mode;
             return ApplyResult.Success(
                 mode == GpuMuxMode.Hybrid
@@ -638,16 +774,35 @@ public sealed class PredatorPlatform : IPredatorPlatform
                 return ApplyResult.Unsupported("Battery charge limiting is not available.");
             }
 
-            bool applied = await _wmi.SetChargeLimitAsync(limitTo80Percent, cancellationToken)
-                .ConfigureAwait(false);
-            bool? readBack = applied
-                ? await _wmi.ReadChargeLimitAsync(cancellationToken).ConfigureAwait(false)
-                : null;
-            return readBack == limitTo80Percent
-                ? ApplyResult.Success(limitTo80Percent
-                    ? "Battery charge limit set to 80%."
-                    : "Battery charge limit set to 100%.")
-                : ApplyResult.Failure("The battery charge limit could not be verified.");
+            if (_capabilities.BatteryWmiAvailable)
+            {
+                bool applied = await _wmi.SetChargeLimitAsync(limitTo80Percent, cancellationToken)
+                    .ConfigureAwait(false);
+                bool? readBack = applied
+                    ? await _wmi.ReadChargeLimitAsync(cancellationToken).ConfigureAwait(false)
+                    : null;
+                if (readBack == limitTo80Percent)
+                {
+                    return ApplyResult.Success(limitTo80Percent
+                        ? "Battery charge limit set to 80%."
+                        : "Battery charge limit set to 100%.");
+                }
+            }
+
+            if (_capabilities.AcerCareCenterAvailable)
+            {
+                bool applied = await _careCenter.SetChargeLimitEnabledAsync(
+                    limitTo80Percent,
+                    cancellationToken).ConfigureAwait(false);
+                if (applied)
+                {
+                    return ApplyResult.Success(limitTo80Percent
+                        ? "Battery charge limit set to 80% through Acer Care Center."
+                        : "Battery charge limit set to 100% through Acer Care Center.");
+                }
+            }
+
+            return ApplyResult.Failure("The battery charge limit could not be verified.");
         }
         finally
         {
@@ -685,6 +840,11 @@ public sealed class PredatorPlatform : IPredatorPlatform
             if (!keyboard.IsSuccess)
             {
                 return ApplyResult.Failure("Keyboard lighting was rejected by AcerService.");
+            }
+
+            if (!_capabilities.LogoLightingAvailable)
+            {
+                return ApplyResult.Success("Keyboard lighting applied.");
             }
 
             AcerResponse logo = await _service.SetAsync(
@@ -747,13 +907,30 @@ public sealed class PredatorPlatform : IPredatorPlatform
 
         if (setting == DeviceSettingId.KeyboardBacklightTimeout)
         {
-            bool applied = await _wmi.SetKeyboardTimeoutAsync(enabled, cancellationToken).ConfigureAwait(false);
-            bool? readBack = applied
-                ? await _wmi.ReadKeyboardTimeoutAsync(cancellationToken).ConfigureAwait(false)
-                : null;
-            return readBack == enabled
-                ? ApplyResult.Success($"{setting} changed.")
-                : ApplyResult.Failure($"{setting} could not be verified.");
+            if (!_keyboardTimeoutUsesService && !_skipWmiProbes)
+            {
+                bool applied = await _wmi.SetKeyboardTimeoutAsync(enabled, cancellationToken)
+                    .ConfigureAwait(false);
+                bool? readBack = applied
+                    ? await _wmi.ReadKeyboardTimeoutAsync(cancellationToken).ConfigureAwait(false)
+                    : null;
+                if (readBack == enabled)
+                {
+                    return ApplyResult.Success($"{setting} changed.");
+                }
+            }
+
+            if (_keyboardTimeoutUsesService || _capabilities?.AcerServiceAvailable == true)
+            {
+                bool appliedViaService = await SetBacklight30sAsync(enabled, cancellationToken)
+                    .ConfigureAwait(false);
+                if (appliedViaService)
+                {
+                    return ApplyResult.Success($"{setting} changed.");
+                }
+            }
+
+            return ApplyResult.Failure($"{setting} could not be verified.");
         }
 
         string? function = ToServiceFunction(setting);
@@ -781,6 +958,7 @@ public sealed class PredatorPlatform : IPredatorPlatform
             }
 
             if (setting == DeviceSettingId.LcdOverdrive &&
+                !_skipWmiProbes &&
                 await _wmi.SetLcdOverdriveAsync(enabled, cancellationToken).ConfigureAwait(false))
             {
                 return ApplyResult.Success("LCD overdrive changed through WMI.");
@@ -851,6 +1029,58 @@ public sealed class PredatorPlatform : IPredatorPlatform
     public Task<IReadOnlyList<ManagedServiceInfo>> GetManagedServicesAsync(
         CancellationToken cancellationToken = default) =>
         Task.Run<IReadOnlyList<ManagedServiceInfo>>(ServiceInspector.Read, cancellationToken);
+
+    public async Task<ControlInterfaceDiagnostics> GetControlInterfaceDiagnosticsAsync(
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        IReadOnlyList<WmiClassProbeResult> wmiProbes = _cachedWmiProbes;
+        IReadOnlyList<string> discoveredWmiClasses = _cachedDiscoveredWmiClasses;
+        if (wmiProbes.Count == 0)
+        {
+            if (_skipWmiProbes)
+            {
+                wmiProbes = _cachedBatteryWmiProbe is null ? [] : [_cachedBatteryWmiProbe];
+            }
+            else
+            {
+                Task<WmiClassProbeResult> gamingTask = _wmi.ProbeClassAsync(
+                    AcerProtocol.GamingClass,
+                    cancellationToken);
+                Task<WmiClassProbeResult> apgeTask = _wmi.ProbeClassAsync(
+                    AcerProtocol.ApgeClass,
+                    cancellationToken);
+                Task<WmiClassProbeResult> batteryTask = _cachedBatteryWmiProbe is not null
+                    ? Task.FromResult(_cachedBatteryWmiProbe)
+                    : _wmi.ProbeClassAsync(AcerProtocol.BatteryClass, cancellationToken);
+                Task<IReadOnlyList<string>> discoverTask = discoveredWmiClasses.Count > 0
+                    ? Task.FromResult(discoveredWmiClasses)
+                    : _wmi.DiscoverAcerWmiClassesAsync(cancellationToken);
+
+                await Task.WhenAll(gamingTask, apgeTask, batteryTask, discoverTask).ConfigureAwait(false);
+                wmiProbes = MergeWmiProbes(
+                    [await gamingTask.ConfigureAwait(false), await apgeTask.ConfigureAwait(false)],
+                    await batteryTask.ConfigureAwait(false));
+                discoveredWmiClasses = await discoverTask.ConfigureAwait(false);
+                _cachedWmiProbes = wmiProbes;
+                _cachedDiscoveredWmiClasses = discoveredWmiClasses;
+            }
+        }
+        else if (discoveredWmiClasses.Count == 0 && !_skipWmiProbes)
+        {
+            discoveredWmiClasses = await _wmi.DiscoverAcerWmiClassesAsync(cancellationToken).ConfigureAwait(false);
+            _cachedDiscoveredWmiClasses = discoveredWmiClasses;
+        }
+
+        AcerServiceProbeDiagnostics serviceProbe = BuildAcerServiceProbeDiagnostics();
+        return await Task.Run(
+            () => ControlInterfaceDiagnosticsCollector.Read(
+                serviceProbe,
+                wmiProbes,
+                discoveredWmiClasses,
+                cancellationToken),
+            cancellationToken).ConfigureAwait(false);
+    }
 
     public async ValueTask DisposeAsync()
     {
@@ -927,7 +1157,7 @@ public sealed class PredatorPlatform : IPredatorPlatform
         Stopwatch stopwatch,
         CancellationToken cancellationToken)
     {
-        TimeSpan remaining = BackendRetryTimeout - stopwatch.Elapsed;
+        TimeSpan remaining = _backendRetryTimeout - stopwatch.Elapsed;
         if (remaining <= TimeSpan.Zero)
         {
             return null;
@@ -950,6 +1180,11 @@ public sealed class PredatorPlatform : IPredatorPlatform
                     return response;
                 }
 
+                if (response is not null && response.Result is not (1 or 2))
+                {
+                    return response;
+                }
+
                 delay = TimeSpan.FromTicks(Math.Min(
                     delay.Ticks * 2,
                     BackendMaximumDelay.Ticks));
@@ -968,7 +1203,7 @@ public sealed class PredatorPlatform : IPredatorPlatform
     {
         using CancellationTokenSource deadline =
             CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        deadline.CancelAfter(BackendRetryTimeout);
+        deadline.CancelAfter(_backendRetryTimeout);
         TimeSpan delay = BackendInitialDelay;
         try
         {
@@ -998,7 +1233,7 @@ public sealed class PredatorPlatform : IPredatorPlatform
     private async Task<OperatingMode?> ReadOperatingModeOnceAsync(
         CancellationToken cancellationToken)
     {
-        if (_capabilities?.AcerServiceAvailable == true)
+        if (_capabilities?.AcerServiceAvailable == true && _serviceOperatingModeAvailable)
         {
             AcerResponse? response = await TryQueryAsync(
                 AcerProtocol.OperatingMode,
@@ -1009,66 +1244,118 @@ public sealed class PredatorPlatform : IPredatorPlatform
             }
         }
 
-        return _capabilities?.AcerWmiAvailable == true
+        return _capabilities?.AcerWmiAvailable == true && !_skipWmiProbes
             ? await _wmi.ReadOperatingModeAsync(cancellationToken).ConfigureAwait(false)
             : null;
     }
 
-    private async Task<(bool Available, bool? Enabled)> ProbeBatteryAsync(
+    private async Task<BatteryProbeResult> ProbeBatteryAsync(
         CancellationToken cancellationToken)
     {
-        bool available = await AcerWmiClient.IsBatteryInterfaceAvailableAsync(cancellationToken)
+        WmiClassProbeResult wmiProbe = _skipBatteryWmiProbe || _skipWmiProbes
+            ? new WmiClassProbeResult(AcerProtocol.BatteryClass, Available: false, ErrorCode: "Skipped", Detail: null)
+            : await _wmi.ProbeClassAsync(AcerProtocol.BatteryClass, cancellationToken).ConfigureAwait(false);
+
+        if (wmiProbe.Available)
+        {
+            bool? wmiEnabled = await _wmi.ReadChargeLimitAsync(cancellationToken).ConfigureAwait(false);
+            if (wmiEnabled.HasValue)
+            {
+                return new BatteryProbeResult(
+                    BatteryWmiAvailable: true,
+                    CareCenterAvailable: false,
+                    ChargeLimitEnabled: wmiEnabled,
+                    WmiProbe: wmiProbe);
+            }
+        }
+
+        bool? careCenterEnabled = await _careCenter.GetChargeLimitEnabledAsync(cancellationToken)
             .ConfigureAwait(false);
-        bool? enabled = available
-            ? await _wmi.ReadChargeLimitAsync(cancellationToken).ConfigureAwait(false)
-            : null;
-        return (available, enabled);
+        return new BatteryProbeResult(
+            BatteryWmiAvailable: false,
+            CareCenterAvailable: careCenterEnabled.HasValue,
+            ChargeLimitEnabled: careCenterEnabled,
+            WmiProbe: wmiProbe);
+    }
+
+    private static List<WmiClassProbeResult> MergeWmiProbes(
+        IReadOnlyList<WmiClassProbeResult> controlProbes,
+        WmiClassProbeResult batteryProbe)
+    {
+        List<WmiClassProbeResult> merged = new(controlProbes.Count + 1);
+        merged.AddRange(controlProbes);
+        if (!merged.Any(probe => string.Equals(
+                probe.ClassName,
+                batteryProbe.ClassName,
+                StringComparison.OrdinalIgnoreCase)))
+        {
+            merged.Add(batteryProbe);
+        }
+
+        return merged;
     }
 
     private async Task<ServiceProbeResult> ProbeServiceCapabilitiesAsync(
-        bool serviceAvailable,
+        bool startupServiceOperatingModeAvailable,
         HardwareTargetProfile? profile,
         CancellationToken cancellationToken)
     {
-        bool backendDiscovered = !serviceAvailable;
-        if (!serviceAvailable)
+        bool backendDiscovered = !startupServiceOperatingModeAvailable;
+        bool operatingModeAvailable = startupServiceOperatingModeAvailable;
+        AcerResponse? operating = null;
+        if (!operatingModeAvailable)
         {
-            AcerResponse? operating = await TryQueryAsync(
+            operating = await TryQueryAsync(
                 AcerProtocol.OperatingMode,
                 cancellationToken).ConfigureAwait(false);
-            serviceAvailable = operating?.IsSuccess == true;
+            operatingModeAvailable = operating?.IsSuccess == true;
             if (AcerControlStateParser.TryReadOperatingMode(operating, out OperatingMode mode))
             {
                 SetVerifiedOperatingMode(mode);
             }
         }
 
-        AcerResponse? fan = serviceAvailable
-            ? await TryQueryAsync(AcerProtocol.FanControl, cancellationToken).ConfigureAwait(false)
-            : null;
-        AcerResponse? lighting = serviceAvailable
-            ? await TryQueryAsync(AcerProtocol.Lighting, cancellationToken).ConfigureAwait(false)
-            : null;
-        AcerResponse? gpu = serviceAvailable
-            ? await TryQueryAsync(AcerProtocol.GpuMode, cancellationToken).ConfigureAwait(false)
-            : null;
+        bool serviceReachable = operatingModeAvailable ||
+            _serviceReachable ||
+            operating is not null ||
+            _service.IsPortListening();
+        _serviceReachable = serviceReachable;
 
-        if (AcerControlStateParser.TryReadFanMode(fan, out FanMode fanMode))
-        {
-            _fanMode = fanMode;
-        }
+        string? version = null;
+        IReadOnlyList<OperatingMode> supportedOperatingModes = [];
+        IReadOnlyList<AcerFanDescriptor> supportedFans = [];
+        bool? supportGpuModeFlag = null;
+        int? gpuModeCapabilityMask = null;
+        bool? supportLcdOverdrive = null;
+        IReadOnlyList<int> supportedAudioModes = [];
+        AcerKeyboardInfo? keyboardInfo = null;
+        IReadOnlyList<AcerConnectedDeviceInfo> connectedDevices = [];
+        bool connectedDevicesProbed = false;
+        AcerResponse? fan = null;
+        AcerResponse? lighting = null;
+        AcerResponse? logoDevice = null;
+        AcerResponse? gpu = null;
 
-        if (AcerControlStateParser.TryReadGpuMuxMode(gpu, out GpuMuxMode gpuMode))
+        if (serviceReachable)
         {
-            _gpuMuxMode = gpuMode;
+            fan = await TryQueryAsync(AcerProtocol.FanControl, cancellationToken).ConfigureAwait(false);
+            lighting = await TryQueryAsync(AcerProtocol.Lighting, cancellationToken).ConfigureAwait(false);
+            if (lighting?.IsSuccess == true)
+            {
+                logoDevice = await TryQueryLightingDeviceAsync(LogoLightingDeviceId, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+
+            gpu = await TryQueryAsync(AcerProtocol.GpuMode, cancellationToken).ConfigureAwait(false);
         }
 
         Dictionary<DeviceSettingId, DeviceSettingState> settings =
             await QueryDeviceSettingsCoreAsync(
-                serviceAvailable,
+                serviceReachable,
                 profile,
                 cancellationToken).ConfigureAwait(false);
-        if (backendDiscovered && serviceAvailable)
+
+        if (backendDiscovered && operatingModeAvailable)
         {
             AcerResponse? latestOperating = await TryQueryAsync(
                 AcerProtocol.OperatingMode,
@@ -1079,14 +1366,206 @@ public sealed class PredatorPlatform : IPredatorPlatform
             }
         }
 
+        if (serviceReachable)
+        {
+            AcerResponse? operatingModesResponse = await TryInitializeAsync(
+                AcerProtocol.SupportOperatingModeCapability,
+                OptionalCapabilityProbeTimeoutMs,
+                cancellationToken).ConfigureAwait(false);
+            if (AcerControlStateParser.TryReadSupportedOperatingModes(
+                    operatingModesResponse,
+                    out IReadOnlyList<OperatingMode> parsedModes))
+            {
+                supportedOperatingModes = parsedModes;
+            }
+
+            AcerResponse? fanCapResponse = await TryInitializeAsync(
+                AcerProtocol.SupportFanControl,
+                OptionalCapabilityProbeTimeoutMs,
+                cancellationToken).ConfigureAwait(false);
+            if (AcerControlStateParser.TryReadSupportedFans(
+                    fanCapResponse,
+                    out IReadOnlyList<AcerFanDescriptor> parsedFans))
+            {
+                supportedFans = parsedFans;
+            }
+
+            AcerResponse? gpuSupportResponse = await TryInitializeAsync(
+                AcerProtocol.SupportGpuMode,
+                OptionalCapabilityProbeTimeoutMs,
+                cancellationToken).ConfigureAwait(false);
+            if (AcerControlStateParser.TryReadSupportFlag(gpuSupportResponse, out bool parsedGpuFlag))
+            {
+                supportGpuModeFlag = parsedGpuFlag;
+            }
+
+            AcerResponse? gpuMaskResponse = await TryInitializeAsync(
+                AcerProtocol.SupportGpuModeCapability,
+                OptionalCapabilityProbeTimeoutMs,
+                cancellationToken).ConfigureAwait(false);
+            if (AcerControlStateParser.TryReadGpuModeCapabilityMask(gpuMaskResponse, out int parsedMask))
+            {
+                gpuModeCapabilityMask = parsedMask;
+            }
+
+            AcerResponse? overdriveCapResponse = await TryInitializeAsync(
+                AcerProtocol.SupportLcdOverdrive,
+                OptionalCapabilityProbeTimeoutMs,
+                cancellationToken).ConfigureAwait(false);
+            if (AcerControlStateParser.TryReadSupportFlag(overdriveCapResponse, out bool parsedOverdrive))
+            {
+                supportLcdOverdrive = parsedOverdrive;
+            }
+
+            AcerResponse? audioCapResponse = await TryInitializeAsync(
+                AcerProtocol.SupportAudioMode,
+                OptionalCapabilityProbeTimeoutMs,
+                cancellationToken).ConfigureAwait(false);
+            if (AcerControlStateParser.TryReadSupportedAudioModes(
+                    audioCapResponse,
+                    out IReadOnlyList<int> parsedAudioModes))
+            {
+                supportedAudioModes = parsedAudioModes;
+            }
+
+            AcerResponse? keyboardCapResponse = await TryInitializeAsync(
+                AcerProtocol.SupportKeyboardInfo,
+                OptionalCapabilityProbeTimeoutMs,
+                cancellationToken).ConfigureAwait(false);
+            if (AcerControlStateParser.TryReadKeyboardInfo(
+                    keyboardCapResponse,
+                    out AcerKeyboardInfo? parsedKeyboardInfo))
+            {
+                keyboardInfo = parsedKeyboardInfo;
+            }
+
+            AcerResponse? connectedDevicesResponse = await TryQueryConnectedDevicesAsync(
+                OptionalCapabilityProbeTimeoutMs,
+                cancellationToken).ConfigureAwait(false);
+            if (AcerControlStateParser.TryReadConnectedDevices(
+                    connectedDevicesResponse,
+                    out IReadOnlyList<AcerConnectedDeviceInfo> parsedDevices))
+            {
+                connectedDevices = parsedDevices;
+                connectedDevicesProbed = true;
+            }
+
+            // Probe VERSION last: some AASSvc builds silently ignore VERSION and timeout resets the socket.
+            AcerResponse? versionResponse = await TryInitializeAsync(
+                AcerProtocol.Version,
+                VersionProbeTimeoutMs,
+                cancellationToken).ConfigureAwait(false);
+            if (AcerControlStateParser.TryReadVersion(versionResponse, out string? parsedVersion))
+            {
+                version = parsedVersion;
+            }
+        }
+
+        if (AcerControlStateParser.TryReadFanMode(fan, out FanMode fanMode))
+        {
+            _fanMode = fanMode;
+        }
+
+        if (AcerControlStateParser.TryReadGpuMuxMode(gpu, out GpuMuxMode gpuMode, out int rawGpuMode))
+        {
+            _gpuMuxMode = gpuMode;
+            _observedRawGpuMode = rawGpuMode;
+        }
+
+        bool? logoDeviceSupported = ResolveLogoDeviceSupported(
+            logoDevice,
+            connectedDevices,
+            connectedDevicesProbed);
+        AcerAgentCapabilities agentCapabilities = new(
+            Version: version,
+            SupportedOperatingModes: supportedOperatingModes,
+            SupportedFans: supportedFans,
+            SupportGpuModeFlag: supportGpuModeFlag,
+            GpuModeCapabilityMask: gpuModeCapabilityMask,
+            SupportLcdOverdrive: supportLcdOverdrive,
+            SupportedAudioModes: supportedAudioModes,
+            KeyboardInfo: keyboardInfo,
+            ConnectedDevices: connectedDevices,
+            LogoDeviceSupported: logoDeviceSupported);
+
+        bool anyServiceDeviceSettingSupported = settings.Values.Any(state =>
+            state.IsSupported &&
+            (state.Id != DeviceSettingId.KeyboardBacklightTimeout || _keyboardTimeoutUsesService));
+        bool serviceAvailable = operatingModeAvailable ||
+            fan?.IsSuccess == true ||
+            lighting?.IsSuccess == true ||
+            gpu?.IsSuccess == true ||
+            supportedOperatingModes.Count > 0 ||
+            supportedFans.Count > 0 ||
+            gpuModeCapabilityMask.HasValue ||
+            anyServiceDeviceSettingSupported;
+
         ResetServiceStateRefreshSchedule();
-        return new ServiceProbeResult(serviceAvailable, fan, lighting, gpu, settings);
+        return new ServiceProbeResult(
+            ServiceAvailable: serviceAvailable,
+            OperatingModeAvailable: operatingModeAvailable,
+            ConnectedDevicesProbed: connectedDevicesProbed,
+            Fan: fan,
+            Lighting: lighting,
+            Gpu: gpu,
+            Capabilities: agentCapabilities,
+            DeviceSettings: settings);
+    }
+
+    internal static bool? ResolveLogoDeviceSupported(
+        AcerResponse? logoDeviceResponse,
+        IReadOnlyList<AcerConnectedDeviceInfo> connectedDevices,
+        bool connectedDevicesProbed)
+    {
+        if (logoDeviceResponse?.IsSuccess == true ||
+            (connectedDevicesProbed && AcerControlStateParser.HasLogoConnectedDevice(connectedDevices)))
+        {
+            return true;
+        }
+
+        if (logoDeviceResponse is { IsSuccess: false })
+        {
+            return false;
+        }
+
+        return null;
+    }
+
+    internal static bool ResolveLogoLightingAvailable(
+        bool lightingAvailable,
+        bool? logoDeviceSupported,
+        bool isValidatedTarget) =>
+        lightingAvailable && (logoDeviceSupported ?? isValidatedTarget);
+
+    private AcerServiceProbeDiagnostics BuildAcerServiceProbeDiagnostics()
+    {
+        string[] supportedFans = _agentCapabilities.SupportedFans
+            .Select(fan => string.Create(
+                CultureInfo.InvariantCulture,
+                $"{fan.FanName} ({fan.FanIndex})"))
+            .ToArray();
+        return new AcerServiceProbeDiagnostics(
+            Port46933Listening: _service.IsPortListening(),
+            AuthMode: _service.CurrentAuthMode.ToString(),
+            UsingAes: _service.UsingAes,
+            Version: _agentCapabilities.Version,
+            LastRejectionRaw: _service.LastRejectionRaw,
+            OperatingModeSupported: _serviceOperatingModeAvailable,
+            SupportedOperatingModes: _agentCapabilities.SupportedOperatingModes,
+            SupportedFans: supportedFans,
+            GpuModeCapabilityMask: _agentCapabilities.GpuModeCapabilityMask,
+            KeyboardLedType: _agentCapabilities.KeyboardInfo?.KeyboardLedType,
+            LogoDeviceSupported: _agentCapabilities.LogoDeviceSupported,
+            ConnectedDeviceCount: _connectedDevicesProbed
+                ? _agentCapabilities.ConnectedDevices.Count
+                : null);
     }
 
     private static DeviceCapabilities CreateCapabilities(
         DeviceIdentity identity,
         bool serviceAvailable,
-        bool wmiAvailable)
+        bool wmiAvailable,
+        bool serviceOperatingModeAvailable = false)
     {
         HardwareTargetProfile? profile = ResolveTargetProfile(identity);
         HardwareWriteBlockReason writeBlockReason = GetWriteBlockReason(
@@ -1102,6 +1581,8 @@ public sealed class PredatorPlatform : IPredatorPlatform
             CompatibilityMessage = GetCompatibilityMessage(identity, writeBlockReason),
             AcerServiceAvailable = serviceAvailable,
             AcerWmiAvailable = wmiAvailable,
+            OperatingModeAvailable = HasControl(profile, HardwareControlCapabilities.OperatingMode) &&
+                (serviceOperatingModeAvailable || wmiAvailable),
             FanControlAvailable = HasControl(profile, HardwareControlCapabilities.FanControl) &&
                 wmiAvailable
         };
@@ -1109,9 +1590,11 @@ public sealed class PredatorPlatform : IPredatorPlatform
 
     internal static HardwareWriteBlockReason GetWriteBlockReason(
         bool serviceAvailable,
-        bool wmiAvailable)
+        bool wmiAvailable,
+        bool careCenterAvailable = false,
+        bool batteryWmiAvailable = false)
     {
-        return serviceAvailable || wmiAvailable
+        return serviceAvailable || wmiAvailable || careCenterAvailable || batteryWmiAvailable
             ? HardwareWriteBlockReason.None
             : HardwareWriteBlockReason.ControlBackendUnavailable;
     }
@@ -1178,27 +1661,37 @@ public sealed class PredatorPlatform : IPredatorPlatform
     {
         try
         {
-            AcerResponse operating = await _service.QueryQuietlyAsync(
-                    AcerProtocol.OperatingMode,
-                    cancellationToken)
-                .ConfigureAwait(false);
-            if (AcerControlStateParser.TryReadOperatingMode(operating, out OperatingMode operatingMode))
+            if (_serviceOperatingModeAvailable)
             {
-                SetVerifiedOperatingMode(operatingMode);
+                AcerResponse operating = await _service.QueryQuietlyAsync(
+                        AcerProtocol.OperatingMode,
+                        cancellationToken)
+                    .ConfigureAwait(false);
+                if (AcerControlStateParser.TryReadOperatingMode(operating, out OperatingMode operatingMode))
+                {
+                    SetVerifiedOperatingMode(operatingMode);
+                }
             }
 
-            AcerResponse fan = await _service.QueryQuietlyAsync(AcerProtocol.FanControl, cancellationToken)
-                .ConfigureAwait(false);
-            if (AcerControlStateParser.TryReadFanMode(fan, out FanMode fanMode))
+            if (_capabilities?.FanControlAvailable == true)
             {
-                _fanMode = fanMode;
+                AcerResponse fan = await _service.QueryQuietlyAsync(AcerProtocol.FanControl, cancellationToken)
+                    .ConfigureAwait(false);
+                if (AcerControlStateParser.TryReadFanMode(fan, out FanMode fanMode))
+                {
+                    _fanMode = fanMode;
+                }
             }
 
-            AcerResponse gpu = await _service.QueryQuietlyAsync(AcerProtocol.GpuMode, cancellationToken)
-                .ConfigureAwait(false);
-            if (AcerControlStateParser.TryReadGpuMuxMode(gpu, out GpuMuxMode gpuMode))
+            if (_capabilities?.GpuMuxAvailable == true)
             {
-                _gpuMuxMode = gpuMode;
+                AcerResponse gpu = await _service.QueryQuietlyAsync(AcerProtocol.GpuMode, cancellationToken)
+                    .ConfigureAwait(false);
+                if (AcerControlStateParser.TryReadGpuMuxMode(gpu, out GpuMuxMode gpuMode, out int rawGpuMode))
+                {
+                    _gpuMuxMode = gpuMode;
+                    _observedRawGpuMode = rawGpuMode;
+                }
             }
 
             bool logRecovery;
@@ -1243,7 +1736,7 @@ public sealed class PredatorPlatform : IPredatorPlatform
     }
 
     private async Task<Dictionary<DeviceSettingId, DeviceSettingState>> QueryDeviceSettingsCoreAsync(
-        bool serviceAvailable,
+        bool serviceReachable,
         HardwareTargetProfile? profile,
         CancellationToken cancellationToken)
     {
@@ -1271,7 +1764,7 @@ public sealed class PredatorPlatform : IPredatorPlatform
                 continue;
             }
 
-            if (!serviceAvailable)
+            if (!serviceReachable)
             {
                 states[id] = new DeviceSettingState(id, false, false, null, "AcerService unavailable");
                 continue;
@@ -1295,14 +1788,78 @@ public sealed class PredatorPlatform : IPredatorPlatform
                 });
         }
 
-        bool? ledTimeout = await _wmi.ReadKeyboardTimeoutAsync(cancellationToken).ConfigureAwait(false);
-        states[DeviceSettingId.KeyboardBacklightTimeout] = new DeviceSettingState(
-            DeviceSettingId.KeyboardBacklightTimeout,
-            ledTimeout.HasValue,
-            ledTimeout.HasValue && writesAuthorized,
-            ledTimeout,
-            ledTimeout.HasValue ? null : "APGe WMI unavailable");
+        bool? ledTimeout = _skipWmiProbes
+            ? null
+            : await _wmi.ReadKeyboardTimeoutAsync(cancellationToken).ConfigureAwait(false);
+        if (ledTimeout.HasValue)
+        {
+            _keyboardTimeoutUsesService = false;
+            states[DeviceSettingId.KeyboardBacklightTimeout] = new DeviceSettingState(
+                DeviceSettingId.KeyboardBacklightTimeout,
+                true,
+                writesAuthorized,
+                ledTimeout,
+                null);
+        }
+        else if (serviceReachable)
+        {
+            AcerResponse? backlight30s = await TryQueryAsync(AcerProtocol.Backlight30s, cancellationToken)
+                .ConfigureAwait(false);
+            int statusValue = 0;
+            bool supportedViaService = backlight30s?.IsSuccess == true &&
+                backlight30s.TryGetInt("status", out statusValue);
+            _keyboardTimeoutUsesService = supportedViaService;
+            states[DeviceSettingId.KeyboardBacklightTimeout] = new DeviceSettingState(
+                DeviceSettingId.KeyboardBacklightTimeout,
+                supportedViaService,
+                supportedViaService && writesAuthorized,
+                supportedViaService ? statusValue != 0 : null,
+                supportedViaService ? null : "APGe WMI unavailable");
+        }
+        else
+        {
+            _keyboardTimeoutUsesService = false;
+            states[DeviceSettingId.KeyboardBacklightTimeout] = new DeviceSettingState(
+                DeviceSettingId.KeyboardBacklightTimeout,
+                false,
+                false,
+                null,
+                "APGe WMI unavailable");
+        }
+
         return states;
+    }
+
+    private async Task<bool> SetBacklight30sAsync(bool enabled, CancellationToken cancellationToken)
+    {
+        int expected = enabled ? 1 : 0;
+        try
+        {
+            AcerResponse response = await _service.SetAsync(
+                AcerProtocol.Backlight30s,
+                new JsonObject { ["status"] = expected },
+                Backlight30sWriteTimeoutMs,
+                cancellationToken).ConfigureAwait(false);
+            if (!response.IsSuccess)
+            {
+                return false;
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception exception) when (exception is IOException or TimeoutException or OperationCanceledException)
+        {
+            // Some AASSvc builds apply BACKLIGHT_30S without sending a write reply; verify via read-back.
+            _logger.Info($"BACKLIGHT_30S write did not receive an immediate reply ({exception.Message}); verifying via read-back.");
+        }
+
+        return await VerifyIntAsync(
+            AcerProtocol.Backlight30s,
+            "status",
+            expected,
+            cancellationToken).ConfigureAwait(false);
     }
 
     private async Task<AcerResponse?> TryQueryAsync(string function, CancellationToken cancellationToken)
@@ -1323,6 +1880,67 @@ public sealed class PredatorPlatform : IPredatorPlatform
         catch (Exception exception)
         {
             _logger.LogError($"AcerService capability query {function} failed", exception);
+            return null;
+        }
+    }
+
+    private async Task<AcerResponse?> TryInitializeAsync(
+        string function,
+        int? readTimeoutMs,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await _service.InitializeAsync(function, readTimeoutMs, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception exception)
+        {
+            _logger.Info($"AcerService capability init {function} unavailable: {exception.Message}");
+            return null;
+        }
+    }
+
+    private async Task<AcerResponse?> TryQueryConnectedDevicesAsync(
+        int? readTimeoutMs,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await _service.QueryConnectedDevicesAsync(readTimeoutMs, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception exception)
+        {
+            _logger.Info($"AcerService GET_CONNECTED_DEVICE unavailable: {exception.Message}");
+            return null;
+        }
+    }
+
+    private async Task<AcerResponse?> TryQueryLightingDeviceAsync(
+        int device,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await _service.QueryLightingDeviceAsync(device, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception exception)
+        {
+            _logger.Info($"AcerService LIGHTING device {device} probe unavailable: {exception.Message}");
             return null;
         }
     }
@@ -1364,19 +1982,23 @@ public sealed class PredatorPlatform : IPredatorPlatform
             : ApplyResult.Unsupported("The profile-authorized control backend is unavailable.");
     }
 
-    private static bool IsTransportAvailable(
+    internal static bool IsTransportAvailable(
         DeviceCapabilities capabilities,
         HardwareControlProfile policy) =>
-        IsTransportAvailable(capabilities, policy.PrimaryTransport) ||
+        IsTransportAvailable(capabilities, policy.Control, policy.PrimaryTransport) ||
         (policy.FallbackTransport is HardwareTransportKind fallback &&
-            IsTransportAvailable(capabilities, fallback));
+            IsTransportAvailable(capabilities, policy.Control, fallback));
 
     private static bool IsTransportAvailable(
         DeviceCapabilities capabilities,
+        HardwareControlCapabilities control,
         HardwareTransportKind transport) => transport switch
         {
             HardwareTransportKind.AcerService => capabilities.AcerServiceAvailable,
-            HardwareTransportKind.AcerWmi => capabilities.AcerWmiAvailable,
+            HardwareTransportKind.AcerWmi => control == HardwareControlCapabilities.BatteryHealth
+                ? capabilities.BatteryWmiAvailable
+                : capabilities.AcerWmiAvailable,
+            HardwareTransportKind.AcerCareCenter => capabilities.AcerCareCenterAvailable,
             HardwareTransportKind.WindowsDisplay => capabilities.RefreshRates.Count > 0,
             _ => false
         };
@@ -1397,7 +2019,7 @@ public sealed class PredatorPlatform : IPredatorPlatform
         {
             AcerResponse response = await _service.SetAsync(
                 AcerProtocol.FanControl,
-                CreateFanParameters(mode, 50, 50),
+                CreateFanParameters(mode, 50, 50, _agentCapabilities.SupportedFans),
                 cancellationToken).ConfigureAwait(false);
             if (response.IsSuccess &&
                 await VerifyIntAsync(
@@ -1409,38 +2031,92 @@ public sealed class PredatorPlatform : IPredatorPlatform
                 return;
             }
 
-            await _wmi.SetFanModeAsync(mode, 50, 50, cancellationToken).ConfigureAwait(false);
+            if (!_skipWmiProbes)
+            {
+                await _wmi.SetFanModeAsync(mode, 50, 50, cancellationToken).ConfigureAwait(false);
+            }
         }
         catch
         {
-            await _wmi.SetFanModeAsync(mode, 50, 50, cancellationToken).ConfigureAwait(false);
+            if (!_skipWmiProbes)
+            {
+                await _wmi.SetFanModeAsync(mode, 50, 50, cancellationToken).ConfigureAwait(false);
+            }
         }
     }
 
-    private static JsonObject CreateFanParameters(FanMode mode, int cpu, int gpu)
+    internal static JsonObject CreateFanParameters(
+        FanMode mode,
+        int cpu,
+        int gpu,
+        IReadOnlyList<AcerFanDescriptor>? supportedFans = null)
     {
+        int clampedCpu = Math.Clamp(cpu, 20, 100);
+        int clampedGpu = Math.Clamp(gpu, 20, 100);
         JsonObject parameters = new() { ["mode"] = (int)mode };
-        if (mode is FanMode.Auto or FanMode.Custom)
+        if (mode is not (FanMode.Auto or FanMode.Custom))
         {
-            bool automatic = mode == FanMode.Auto;
+            return parameters;
+        }
+
+        bool automatic = mode == FanMode.Auto;
+        if (supportedFans is null || supportedFans.Count == 0)
+        {
             parameters["custom_fan_data"] = new JsonArray
             {
                 (JsonNode)new JsonObject
                 {
                     ["fan_custom_auto"] = automatic ? 1 : 0,
-                    ["fan_custom_speed"] = cpu,
+                    ["fan_custom_speed"] = clampedCpu,
                     ["fan_name"] = "CPU"
                 },
                 (JsonNode)new JsonObject
                 {
                     ["fan_custom_auto"] = automatic ? 1 : 0,
-                    ["fan_custom_speed"] = gpu,
+                    ["fan_custom_speed"] = clampedGpu,
                     ["fan_name"] = "GPU"
                 }
             };
+            return parameters;
         }
 
+        JsonArray customFans = [];
+        foreach (AcerFanDescriptor fan in supportedFans)
+        {
+            int targetSpeed = ResolveDynamicFanSpeed(fan, automatic, clampedCpu, clampedGpu);
+            customFans.Add((JsonNode)new JsonObject
+            {
+                ["fan_custom_auto"] = automatic ? 1 : 0,
+                ["fan_custom_speed"] = targetSpeed,
+                ["fan_index"] = fan.FanIndex,
+                ["fan_name"] = fan.FanName
+            });
+        }
+
+        parameters["custom_fan_data"] = customFans;
         return parameters;
+    }
+
+    private static int ResolveDynamicFanSpeed(
+        AcerFanDescriptor fan,
+        bool automatic,
+        int clampedCpu,
+        int clampedGpu)
+    {
+        int effectiveMinimum = Math.Max(20, Math.Clamp(fan.MinimumCustomSpeed, 0, 100));
+        int effectiveMaximum = Math.Max(effectiveMinimum, Math.Clamp(fan.MaximumCustomSpeed, 0, 100));
+        if (automatic)
+        {
+            return Math.Clamp(50, effectiveMinimum, effectiveMaximum);
+        }
+
+        int requested = fan.FanName.StartsWith("CPU", StringComparison.OrdinalIgnoreCase)
+            ? clampedCpu
+            : fan.FanName.StartsWith("GPU", StringComparison.OrdinalIgnoreCase)
+                ? clampedGpu
+                : Math.Max(clampedCpu, clampedGpu);
+        int upperBound = requested >= 100 ? 100 : effectiveMaximum;
+        return Math.Clamp(requested, effectiveMinimum, upperBound);
     }
 
     private static string? ToServiceFunction(DeviceSettingId setting) => setting switch
@@ -1454,11 +2130,20 @@ public sealed class PredatorPlatform : IPredatorPlatform
         _ => null
     };
 
+    private sealed record BatteryProbeResult(
+        bool BatteryWmiAvailable,
+        bool CareCenterAvailable,
+        bool? ChargeLimitEnabled,
+        WmiClassProbeResult WmiProbe);
+
     private sealed record ServiceProbeResult(
         bool ServiceAvailable,
+        bool OperatingModeAvailable,
+        bool ConnectedDevicesProbed,
         AcerResponse? Fan,
         AcerResponse? Lighting,
         AcerResponse? Gpu,
+        AcerAgentCapabilities Capabilities,
         IReadOnlyDictionary<DeviceSettingId, DeviceSettingState> DeviceSettings);
 
     internal static AcerWmiSensorRequirements GetRequiredWmiSensors(AcerMonitorTelemetry? telemetry)

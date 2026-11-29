@@ -320,7 +320,7 @@
                     Header="{StaticResource Label.LogoLighting}">
                     <ToggleSwitch
                         AutomationProperties.AutomationId="Lighting.Logo"
-                        IsEnabled="{x:Bind ViewModel.LightingAvailable, Mode=OneWay}"
+                        IsEnabled="{x:Bind ViewModel.LogoLightingAvailable, Mode=OneWay}"
                         IsOn="{x:Bind ViewModel.LogoLightingEnabled, Mode=TwoWay}"
                         OffContent="{StaticResource State.Off}"
                         OnContent="{StaticResource State.On}" />

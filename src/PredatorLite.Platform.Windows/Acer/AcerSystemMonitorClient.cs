@@ -25,7 +25,7 @@ internal sealed class AcerSystemMonitorClient : IAsyncDisposable
     public AcerSystemMonitorClient(IAppLogger logger)
     {
         _logger = logger;
-        _aesKey = AcerServiceClient.ReadAesKey();
+        _aesKey = AcerAesConfig.ReadCurrent().GetAesKeyCopy();
         string json = JsonSerializer.Serialize(
             new AcerMonitorRequest(AcerProtocol.GetMonitorData),
             AcerJsonContext.Default.AcerMonitorRequest);

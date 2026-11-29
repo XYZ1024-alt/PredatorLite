@@ -24,10 +24,96 @@ public sealed class CompanionSafetyBoundaryTests
     [InlineData("AcerDeviceEnablingServiceV2", true)]
     [InlineData("PredatorService", true)]
     [InlineData("AcerServiceSvc", false)]
+    [InlineData("AASSvc", false)]
     [InlineData("Spooler", false)]
     public void ElevatedHelperServiceAllowlistIsExact(string serviceName, bool expected)
     {
         Assert.Equal(expected, ElevatedHelperProgram.IsManagedService(serviceName));
+        Assert.Equal(expected, ElevatedHelperProgram.IsRestorableService(serviceName));
+    }
+
+    [Theory]
+    [InlineData("AcerDIAgentSvis", true)]
+    [InlineData("AcerDeviceEnablingServiceV2", true)]
+    [InlineData("PredatorService", true)]
+    [InlineData("AcerCCAgentSvis", false)]
+    [InlineData("AcerServiceSvc", false)]
+    [InlineData("AASSvc", false)]
+    [InlineData("Spooler", false)]
+    public void ElevatedHelperDisableTargetAllowlistExcludesCareCenterAndRequiredServices(
+        string serviceName,
+        bool expected)
+    {
+        Assert.Equal(expected, ElevatedHelperProgram.IsDisableTargetService(serviceName));
+    }
+
+    [Fact]
+    public void ElevatedHelperLegacyBackupWithCareCenterRemainsRestorableWithoutReDisablingCareCenter()
+    {
+        ServiceBackup legacyBackup = new()
+        {
+            IsApplied = true,
+            Services =
+            [
+                new ServiceBackupItem
+                {
+                    Name = "AcerCCAgentSvis",
+                    StartValue = 2,
+                    WasRunning = true
+                },
+                new ServiceBackupItem
+                {
+                    Name = "AcerDIAgentSvis",
+                    StartValue = 2,
+                    WasRunning = true
+                },
+                new ServiceBackupItem
+                {
+                    Name = "PredatorService",
+                    StartValue = 3,
+                    WasRunning = false
+                }
+            ]
+        };
+
+        Assert.True(ElevatedHelperProgram.IsValidBackup(legacyBackup));
+        Assert.True(ElevatedHelperProgram.IsValidRestoreBackup(legacyBackup));
+
+        IReadOnlyList<ServiceBackupItem> toDisable =
+            ElevatedHelperProgram.SelectServicesToDisable(legacyBackup);
+        IReadOnlyList<ServiceBackupItem> toRestore =
+            ElevatedHelperProgram.SelectServicesToRestore(legacyBackup);
+
+        Assert.Equal(
+            ["AcerDIAgentSvis", "PredatorService"],
+            toDisable.Select(item => item.Name).ToArray());
+        Assert.Equal(
+            ["AcerCCAgentSvis", "AcerDIAgentSvis", "PredatorService"],
+            toRestore.Select(item => item.Name).ToArray());
+        Assert.Equal(3, legacyBackup.Services.Count);
+    }
+
+    [Theory]
+    [InlineData("AcerServiceSvc")]
+    [InlineData("AASSvc")]
+    [InlineData("Spooler")]
+    public void ElevatedHelperRejectsBackupsContainingRequiredOrUnlistedServices(string serviceName)
+    {
+        ServiceBackup backup = new()
+        {
+            IsApplied = true,
+            Services =
+            [
+                new ServiceBackupItem
+                {
+                    Name = serviceName,
+                    StartValue = 2
+                }
+            ]
+        };
+
+        Assert.False(ElevatedHelperProgram.IsValidBackup(backup));
+        Assert.False(ElevatedHelperProgram.IsValidRestoreBackup(backup));
     }
 
     [Fact]

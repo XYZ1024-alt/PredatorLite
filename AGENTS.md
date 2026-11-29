@@ -63,7 +63,7 @@ CI runs restore, dependency audit, Release build, format verification, tests, Be
 - UI commands flow through `MainViewModel`, then `IPredatorPlatform`, then `PredatorPlatform`; hardware protocol details must stay outside Core and XAML/code-behind.
 - Critical startup loads settings and probes identity, power, backend, and operating mode. Deferred startup performs the full capability probe, telemetry, optional listeners, service inventory, and polling. Hidden startup must keep pages lazy.
 - User-initiated hardware workflows are serialized by `MainViewModel._hardwareGate`. `PredatorPlatform._operationGate` additionally serializes operating-mode, fan, and GPU-MUX Acer operations; not every Platform setter uses that gate. Preserve these boundaries and assess concurrency explicitly when adding or changing setters.
-- Settings and diagnostics use source-generated `System.Text.Json` metadata. When serialized models change, update the applicable JSON context in Core, App diagnostics, Acer integration, Quick Access integration, or ElevatedHelper.
+- Settings and diagnostics use source-generated `System.Text.Json` metadata. When serialized models change, update the applicable JSON context in Core, App diagnostics, Acer integration, Care Center integration, Quick Access integration, or ElevatedHelper.
 
 ## CODING STANDARDS
 
@@ -80,14 +80,16 @@ CI runs restore, dependency audit, Release build, format verification, tests, Be
 
 Read `docs/hardware-safety.md` and `docs/protocol-provenance.md` before changing any hardware-facing path.
 
-- Never authorize a new profile based only on a matching marketing name. Each model/BIOS profile needs independent protocol evidence, explicit mapping/capability gates, read-back where supported, failure tests, recovery coverage, and hardware/BIOS manual validation.
-- A reference profile needs independent protocol evidence, explicit mapping/capability gates, read-back where supported, failure tests, recovery coverage, and hardware/BIOS manual validation. Devices outside the catalog work through the generic profile, so the write gate is the live backend probe, not a catalog match.
+- Never authorize a new reference profile based only on a matching marketing name. A reference profile needs independent protocol evidence, explicit mapping/capability gates, read-back where supported, failure tests, recovery coverage, and hardware/BIOS manual validation. Devices outside the catalog work through the generic profile, so the write gate is the live backend probe, not a catalog match.
 - Every hardware action must pass the backend capability gate, remain serialized, issue only bounded commands, verify resulting state when possible, and preserve the previous visible/persisted state on failure.
 - Startup may restore only the saved operating mode, or Eco through the explicit battery automation. It must never replay fan, lighting, GPU routing, charge-limit, or device settings. A freshly observed matching mode must not send an Acer write.
 - Max and Custom fan modes require a successful current-user FanGuard pipe handshake and an active platform lease before the write. Preserve the five-second recovery timeout and Platform's ownership rule: shutdown restores Auto only when this process successfully established Max/Custom.
 - Fan curves must have increasing temperatures, non-decreasing speeds, bounded speed, and a final `95 C / 100%` point for both channels. Missing temperatures in Custom mode are treated as `95 C` and force 100%.
-- The main app must remain ordinary-user. ElevatedHelper accepts only `disable|restore`; the fixed services `AcerCCAgentSvis`, `AcerDIAgentSvis`, `AcerDeviceEnablingServiceV2`, and `PredatorService`; and the fixed `\PredatorSenseLauncher` task. The App launcher passes `%ProgramData%\PredatorLite\service-backup.json`; helper validation permits only a file named `service-backup.json` beneath `%ProgramData%\PredatorLite`. Never broaden this path or turn the helper into a general privileged broker.
-- GPU routing remains AcerService-only and reboot-confirmed. Do not add iGPU-only, adapter disabling, overclocking, voltage/power-limit, arbitrary EC/MSR/NVAPI, BIOS, vBIOS, firmware, or ROM write paths.
+- Battery health (`80%` charge limit) uses `BatteryControl` WMI first and falls back to the ordinary-user `AcerCareCenter` (`AcerCCAgentSvis`, `wss://localhost:4343/`) transport with `Get` read-back verification when WMI is unavailable or denied.
+- Optional chassis logo lighting (`device: 4`) is gated by live capability probing; on models without `device: 4`, keyboard lighting applies independently without failing on a missing logo target.
+- The main app must remain ordinary-user. ElevatedHelper accepts only `disable|restore`; its allowlist is split so `disable` targets only `AcerDIAgentSvis`, `AcerDeviceEnablingServiceV2`, and `PredatorService` (plus the fixed `\PredatorSenseLauncher` task), while `restore` and backup validation also accept legacy `AcerCCAgentSvis` entries in `%ProgramData%\PredatorLite\service-backup.json` so existing backups remain valid and restorable. The App launcher passes `%ProgramData%\PredatorLite\service-backup.json`; helper validation permits only a file named `service-backup.json` beneath `%ProgramData%\PredatorLite`. Never broaden this path or turn the helper into a general privileged broker.
+- GPU routing remains AcerService-only and reboot-confirmed, supporting `Discrete` (`1`) and `Hybrid` (`2` Advanced Optimus or `0` Optimus per `SUPPORT_GPU_MODE_CAPABILITY` bitmask) with exact wire-value read-back. Do not add iGPU-only, adapter disabling, overclocking, voltage/power-limit, arbitrary EC/MSR/NVAPI, BIOS, vBIOS, firmware, or ROM write paths.
+- Never log, commit, or export runtime AES keys (`HKLM\SOFTWARE\OEM\AcerAgentService\AESkey`, `HKCU\Software\Acer\XSense\AESkey`), derived `PacketId = 0` JWT signing keys, or challenge tokens (diagnostics record metadata only).
 - Do not copy Acer/PredatorSense code, decompiled output, binaries, drivers, firmware, ROMs, artwork, or unredacted diagnostics. `PreySense/` is not part of this repository and is not currently protected by `.gitignore`; if local research material appears there, never stage or derive contributions from it.
 
 ## TESTING
@@ -95,10 +97,8 @@ Read `docs/hardware-safety.md` and `docs/protocol-provenance.md` before changing
 - Tests use xUnit. Test files follow `<Subject>Tests.cs`; method names describe behavior, such as `MissingSafetyEndpointIsRejected`.
 - Add focused tests for every changed safety invariant, protocol encoding/parser path, capability gate, persistence rule, startup policy, and companion allowlist/recovery behavior.
 - There is no numeric coverage threshold, but CI must pass. The test project does not cover App/ViewModel/XAML behavior directly, so UI changes also need successful XAML compilation, `build\ui-tests.ps1`, applicable manual checks, and screenshots.
-- Run the app and UI checks as an ordinary user. Hardware-write tests are permitted only on a matching writable profile; other systems must be tested for read-only behavior.
 - Run the app and UI checks as an ordinary user. Hardware-write tests are permitted on any profile; write tests on unverified hardware must be validated by the test owner on the actual device.
 - Follow `docs/manual-testing.md` for visible WinUI, tray/OSD, accessibility, localization, single-instance, installer, and hardware checks.
-- Follow `docs/performance.md` for benchmark/startup evidence. Tray startup measurement is non-writing; `Critical` and `Deferred` require `-AllowHardwareInitialization`, a closed app, and the current writable profile machine.
 - Follow `docs/performance.md` for benchmark/startup evidence. Tray startup measurement is non-writing; `Critical` and `Deferred` require `-AllowHardwareInitialization`, a closed app, and the reference profile machine.
 
 ## RELEASE NOTES

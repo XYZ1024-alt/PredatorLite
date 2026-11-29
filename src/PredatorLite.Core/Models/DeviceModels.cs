@@ -48,11 +48,19 @@ public sealed record DeviceCapabilities
 
     public bool AcerSystemMonitorAvailable { get; init; }
 
+    public bool AcerCareCenterAvailable { get; init; }
+
+    public bool BatteryWmiAvailable { get; init; }
+
     public bool BatteryControlAvailable { get; init; }
 
     public bool? ChargeLimitEnabled { get; init; }
 
+    public bool OperatingModeAvailable { get; init; }
+
     public bool LightingAvailable { get; init; }
+
+    public bool LogoLightingAvailable { get; init; }
 
     public bool FanControlAvailable { get; init; }
 
@@ -65,7 +73,10 @@ public sealed record DeviceCapabilities
 
     public bool CanWriteHardware =>
         WriteBlockReason == HardwareWriteBlockReason.None &&
-        (AcerServiceAvailable || AcerWmiAvailable);
+        (AcerServiceAvailable ||
+            AcerWmiAvailable ||
+            AcerCareCenterAvailable ||
+            BatteryWmiAvailable);
 }
 
 public sealed record HardwareSnapshot
@@ -131,4 +142,6 @@ public sealed record ManagedServiceInfo(
     string Status,
     string StartMode,
     bool IsRequired,
-    bool IsManagedConflict);
+    bool IsManagedConflict,
+    string? FileVersion = null,
+    string? PathName = null);

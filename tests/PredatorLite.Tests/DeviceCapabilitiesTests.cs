@@ -65,4 +65,89 @@ public sealed class DeviceCapabilitiesTests
 
         Assert.False(capabilities.CanWriteHardware);
     }
+
+    [Theory]
+    [InlineData(HardwareWriteBlockReason.None, true, false, true)]
+    [InlineData(HardwareWriteBlockReason.None, false, true, true)]
+    [InlineData(HardwareWriteBlockReason.None, true, true, true)]
+    [InlineData(HardwareWriteBlockReason.ControlBackendUnavailable, true, true, false)]
+    public void CareCenterOrBatteryWmiAuthorizesHardwareWritesWhenUnblocked(
+        HardwareWriteBlockReason blockReason,
+        bool careCenter,
+        bool batteryWmi,
+        bool expected)
+    {
+        DeviceCapabilities capabilities = new()
+        {
+            Device = new DeviceIdentity("Acer", "Predator PH16-73", "V1.53", "Windows 11"),
+            TargetProfileId = "acer-generic-unverified",
+            IsValidatedTarget = false,
+            WriteBlockReason = blockReason,
+            AcerCareCenterAvailable = careCenter,
+            BatteryWmiAvailable = batteryWmi
+        };
+
+        Assert.Equal(expected, capabilities.CanWriteHardware);
+    }
+
+    [Fact]
+    public void AdditiveCapabilityFlagsDefaultToFalse()
+    {
+        DeviceCapabilities capabilities = new()
+        {
+            Device = new DeviceIdentity("Acer", "Predator PH16-73", "V1.53", "Windows 11"),
+            WriteBlockReason = HardwareWriteBlockReason.ControlBackendUnavailable
+        };
+
+        Assert.False(capabilities.AcerCareCenterAvailable);
+        Assert.False(capabilities.BatteryWmiAvailable);
+        Assert.False(capabilities.OperatingModeAvailable);
+        Assert.False(capabilities.LogoLightingAvailable);
+    }
+
+    [Fact]
+    public void ManagedServiceInfoSupportsOptionalVersionMetadata()
+    {
+        ManagedServiceInfo legacy = new(
+            "AcerServiceSvc",
+            "Acer Service Component Service",
+            "Running",
+            "Auto",
+            IsRequired: true,
+            IsManagedConflict: false);
+        ManagedServiceInfo detailed = new(
+            "AASSvc",
+            "Acer Agent Service",
+            "Running",
+            "Auto",
+            IsRequired: true,
+            IsManagedConflict: false,
+            FileVersion: "1.2.2108.1",
+            PathName: "\"C:\\Program Files\\Acer\\AASSvc\\AcerCentralService.exe\"");
+
+        Assert.Null(legacy.FileVersion);
+        Assert.Null(legacy.PathName);
+        Assert.Equal("1.2.2108.1", detailed.FileVersion);
+        Assert.Equal("\"C:\\Program Files\\Acer\\AASSvc\\AcerCentralService.exe\"", detailed.PathName);
+    }
+
+    [Fact]
+    public void EmptyControlInterfaceDiagnosticsContainsMetadataOnlyDefaults()
+    {
+        ControlInterfaceDiagnostics diagnostics = ControlInterfaceDiagnostics.CreateEmpty();
+
+        Assert.Equal(1, diagnostics.SchemaVersion);
+        Assert.False(diagnostics.XSenseAesKey.Exists);
+        Assert.False(diagnostics.AgentServiceAes.Exists);
+        Assert.Equal(AgentServiceAesMetadata.DefaultRegistryPath, diagnostics.AgentServiceAes.Path);
+        Assert.False(diagnostics.AcerServiceProbe.Port46933Listening);
+        Assert.Equal("Unknown", diagnostics.AcerServiceProbe.AuthMode);
+        Assert.Empty(diagnostics.WmiProbes);
+        Assert.Empty(diagnostics.DiscoveredWmiClasses);
+        Assert.Empty(diagnostics.VendorServices);
+        Assert.Empty(diagnostics.VendorProcesses);
+        Assert.Empty(diagnostics.LoopbackEndpoints);
+        Assert.Empty(diagnostics.NamedPipes);
+        Assert.Empty(diagnostics.Errors);
+    }
 }

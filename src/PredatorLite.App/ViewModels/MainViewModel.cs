@@ -236,6 +236,9 @@ public partial class MainViewModel : ObservableObject, IAsyncDisposable
     public partial bool HardwareWritesEnabled { get; set; }
 
     [ObservableProperty]
+    public partial bool OperatingModeAvailable { get; set; }
+
+    [ObservableProperty]
     public partial bool FanControlAvailable { get; set; }
 
     [ObservableProperty]
@@ -243,6 +246,9 @@ public partial class MainViewModel : ObservableObject, IAsyncDisposable
 
     [ObservableProperty]
     public partial bool LightingAvailable { get; set; }
+
+    [ObservableProperty]
+    public partial bool LogoLightingAvailable { get; set; }
 
     [ObservableProperty]
     public partial bool BatteryControlAvailable { get; set; }
@@ -487,11 +493,14 @@ public partial class MainViewModel : ObservableObject, IAsyncDisposable
             {
                 modeOutcome = "skipped-power-unknown";
             }
-            else if (!_capabilities.CanWriteHardware)
+            else if (!_capabilities.CanWriteHardware || !_capabilities.OperatingModeAvailable)
             {
                 _startupRestoreAwaitingBackend =
-                    _capabilities.WriteBlockReason == HardwareWriteBlockReason.ControlBackendUnavailable;
-                modeOutcome = $"skipped-{_capabilities.WriteBlockReason}";
+                    _capabilities.WriteBlockReason == HardwareWriteBlockReason.ControlBackendUnavailable ||
+                    !_capabilities.OperatingModeAvailable;
+                modeOutcome = !_capabilities.CanWriteHardware
+                    ? $"skipped-{_capabilities.WriteBlockReason}"
+                    : "skipped-operating-mode-unavailable";
             }
             else
             {
@@ -579,7 +588,8 @@ public partial class MainViewModel : ObservableObject, IAsyncDisposable
                 DeviceCapabilities capabilities = await _platform.ProbeAsync(_lifetime.Token);
                 if (_startupRestoreAwaitingBackend &&
                     _pendingStartupMode is OperatingMode pendingMode &&
-                    capabilities.CanWriteHardware)
+                    capabilities.CanWriteHardware &&
+                    capabilities.OperatingModeAvailable)
                 {
                     _startupRestoreAwaitingBackend = false;
                     ApplyResult recovery = await EnsureOperatingModeAsync(
@@ -1221,12 +1231,15 @@ public partial class MainViewModel : ObservableObject, IAsyncDisposable
         IsBusy = true;
         try
         {
+            ControlInterfaceDiagnostics controlInterfaces =
+                await _platform.GetControlInterfaceDiagnosticsAsync(_lifetime.Token);
             await DiagnosticsExporter.ExportAsync(
                 path,
                 _capabilities,
                 _snapshot,
                 _deviceSettingStates,
                 ManagedServices.ToArray(),
+                controlInterfaces,
                 _settings,
                 _logger.LogDirectory,
                 _lifetime.Token);
@@ -1504,9 +1517,13 @@ public partial class MainViewModel : ObservableObject, IAsyncDisposable
         WriteBlockReason = capabilities.WriteBlockReason;
         CompatibilityMessage = LocalizeCompatibility(capabilities);
         HardwareWritesEnabled = capabilities.CanWriteHardware;
+        OperatingModeAvailable = capabilities.OperatingModeAvailable && capabilities.CanWriteHardware;
         FanControlAvailable = capabilities.FanControlAvailable && capabilities.CanWriteHardware;
         GpuMuxAvailable = capabilities.GpuMuxAvailable && capabilities.CanWriteHardware;
         LightingAvailable = capabilities.LightingAvailable && capabilities.CanWriteHardware;
+        LogoLightingAvailable = capabilities.LightingAvailable &&
+            capabilities.LogoLightingAvailable &&
+            capabilities.CanWriteHardware;
         BatteryControlAvailable = capabilities.BatteryControlAvailable && capabilities.CanWriteHardware;
         AcerServiceAvailable = capabilities.AcerServiceAvailable;
         AcerWmiAvailable = capabilities.AcerWmiAvailable;

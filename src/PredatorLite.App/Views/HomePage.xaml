@@ -122,7 +122,7 @@
                         CommandParameter="{x:Bind SilentMode, Mode=OneTime}"
                         GroupName="OperatingMode"
                         IsChecked="{x:Bind ViewModel.CurrentOperatingMode, Mode=OneWay, Converter={StaticResource EnumEqualsConverter}, ConverterParameter=Silent}"
-                        IsEnabled="{x:Bind ViewModel.HardwareWritesEnabled, Mode=OneWay}"
+                        IsEnabled="{x:Bind ViewModel.OperatingModeAvailable, Mode=OneWay}"
                         Style="{StaticResource ModeTileRadioButtonStyle}">
                         <StackPanel HorizontalAlignment="Center" Spacing="4">
                             <FontIcon FontSize="22" Glyph="&#xE708;" />
@@ -141,7 +141,7 @@
                         CommandParameter="{x:Bind BalancedMode, Mode=OneTime}"
                         GroupName="OperatingMode"
                         IsChecked="{x:Bind ViewModel.CurrentOperatingMode, Mode=OneWay, Converter={StaticResource EnumEqualsConverter}, ConverterParameter=Balanced}"
-                        IsEnabled="{x:Bind ViewModel.HardwareWritesEnabled, Mode=OneWay}"
+                        IsEnabled="{x:Bind ViewModel.OperatingModeAvailable, Mode=OneWay}"
                         Style="{StaticResource ModeTileRadioButtonStyle}">
                         <StackPanel HorizontalAlignment="Center" Spacing="4">
                             <FontIcon FontSize="22" Glyph="&#xE7F8;" />
@@ -160,7 +160,7 @@
                         CommandParameter="{x:Bind PerformanceMode, Mode=OneTime}"
                         GroupName="OperatingMode"
                         IsChecked="{x:Bind ViewModel.CurrentOperatingMode, Mode=OneWay, Converter={StaticResource EnumEqualsConverter}, ConverterParameter=Performance}"
-                        IsEnabled="{x:Bind ViewModel.HardwareWritesEnabled, Mode=OneWay}"
+                        IsEnabled="{x:Bind ViewModel.OperatingModeAvailable, Mode=OneWay}"
                         Style="{StaticResource ModeTileRadioButtonStyle}">
                         <StackPanel HorizontalAlignment="Center" Spacing="4">
                             <FontIcon FontSize="22" Glyph="&#xE9CA;" />
@@ -179,7 +179,7 @@
                         CommandParameter="{x:Bind TurboMode, Mode=OneTime}"
                         GroupName="OperatingMode"
                         IsChecked="{x:Bind ViewModel.CurrentOperatingMode, Mode=OneWay, Converter={StaticResource EnumEqualsConverter}, ConverterParameter=Turbo}"
-                        IsEnabled="{x:Bind ViewModel.HardwareWritesEnabled, Mode=OneWay}"
+                        IsEnabled="{x:Bind ViewModel.OperatingModeAvailable, Mode=OneWay}"
                         Style="{StaticResource ModeTileRadioButtonStyle}">
                         <StackPanel HorizontalAlignment="Center" Spacing="4">
                             <FontIcon FontSize="22" Glyph="&#xE945;" />

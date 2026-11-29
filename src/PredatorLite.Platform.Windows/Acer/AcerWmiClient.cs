@@ -10,6 +10,14 @@ namespace PredatorLite.Platform.Windows.Acer;
 
 public sealed class AcerWmiClient
 {
+    private static readonly string[] RelevantWmiClassMarkers =
+    [
+        "Acer",
+        "Predator",
+        "APGe",
+        "Battery"
+    ];
+
     private readonly object _sync = new();
     private readonly IAppLogger _logger;
 
@@ -19,10 +27,88 @@ public sealed class AcerWmiClient
     }
 
     public static Task<bool> IsGamingInterfaceAvailableAsync(CancellationToken cancellationToken = default) =>
-        Task.Run(() => HasInstance(AcerProtocol.GamingClass), cancellationToken);
+        Task.Run(() => ProbeClassCore(AcerProtocol.GamingClass, logger: null).Available, cancellationToken);
 
     public static Task<bool> IsBatteryInterfaceAvailableAsync(CancellationToken cancellationToken = default) =>
-        Task.Run(() => HasInstance(AcerProtocol.BatteryClass), cancellationToken);
+        Task.Run(() => ProbeClassCore(AcerProtocol.BatteryClass, logger: null).Available, cancellationToken);
+
+    public WmiClassProbeResult ProbeClass(string className) =>
+        ProbeClassCore(className, _logger);
+
+    public Task<WmiClassProbeResult> ProbeClassAsync(
+        string className,
+        CancellationToken cancellationToken = default) =>
+        Task.Run(() => ProbeClass(className), cancellationToken);
+
+    public IReadOnlyList<WmiClassProbeResult> ProbeControlClasses() =>
+    [
+        ProbeClass(AcerProtocol.GamingClass),
+        ProbeClass(AcerProtocol.ApgeClass),
+        ProbeClass(AcerProtocol.BatteryClass)
+    ];
+
+    public Task<IReadOnlyList<WmiClassProbeResult>> ProbeControlClassesAsync(
+        CancellationToken cancellationToken = default) =>
+        Task.Run(ProbeControlClasses, cancellationToken);
+
+    public IReadOnlyList<string> DiscoverAcerWmiClasses()
+    {
+        try
+        {
+            using ManagementObjectSearcher searcher = new(
+                AcerProtocol.WmiNamespace,
+                "SELECT * FROM meta_class");
+            WmiOperationOptions.Configure(searcher);
+            using ManagementObjectCollection collection = searcher.Get();
+            List<string?> names = [];
+            foreach (ManagementBaseObject item in collection)
+            {
+                using (item)
+                {
+                    names.Add(item["__CLASS"]?.ToString());
+                }
+            }
+
+            return FilterRelevantWmiClasses(names);
+        }
+        catch (ManagementException exception)
+        {
+            WmiClassProbeResult failure = CreateManagementProbeFailure(
+                "meta_class",
+                exception.ErrorCode,
+                exception.HResult,
+                exception.Message);
+            _logger.Info(
+                $"WMI class discovery in {AcerProtocol.WmiNamespace} failed: " +
+                $"{failure.ErrorCode} ({failure.Detail}).");
+            return [];
+        }
+        catch (UnauthorizedAccessException exception)
+        {
+            WmiClassProbeResult failure = CreateProbeFailure("meta_class", exception);
+            _logger.Info(
+                $"WMI class discovery in {AcerProtocol.WmiNamespace} was denied: " +
+                $"{failure.ErrorCode} ({failure.Detail}).");
+            return [];
+        }
+        catch (COMException exception)
+        {
+            WmiClassProbeResult failure = CreateProbeFailure("meta_class", exception);
+            _logger.Info(
+                $"WMI class discovery in {AcerProtocol.WmiNamespace} failed: " +
+                $"{failure.ErrorCode} ({failure.Detail}).");
+            return [];
+        }
+        catch (Exception exception)
+        {
+            _logger.LogError($"WMI class discovery in {AcerProtocol.WmiNamespace} failed", exception);
+            return [];
+        }
+    }
+
+    public Task<IReadOnlyList<string>> DiscoverAcerWmiClassesAsync(
+        CancellationToken cancellationToken = default) =>
+        Task.Run(DiscoverAcerWmiClasses, cancellationToken);
 
     internal Task<AcerWmiSensorReadings> ReadSensorsAsync(
         AcerWmiSensorRequirements requirements,
@@ -252,18 +338,126 @@ public sealed class AcerWmiClient
         }
     }
 
-    private static bool HasInstance(string className)
+    internal static bool IsRelevantWmiClassName(string? className) =>
+        !string.IsNullOrWhiteSpace(className) &&
+        !className.StartsWith("__", StringComparison.Ordinal) &&
+        RelevantWmiClassMarkers.Any(marker =>
+            className.Contains(marker, StringComparison.OrdinalIgnoreCase));
+
+    internal static IReadOnlyList<string> FilterRelevantWmiClasses(IEnumerable<string?> classNames)
     {
+        ArgumentNullException.ThrowIfNull(classNames);
+        HashSet<string> matched = new(StringComparer.OrdinalIgnoreCase);
+        foreach (string? name in classNames)
+        {
+            if (IsRelevantWmiClassName(name))
+            {
+                matched.Add(name!.Trim());
+            }
+        }
+
+        return matched.Order(StringComparer.OrdinalIgnoreCase).ToArray();
+    }
+
+    internal static WmiClassProbeResult CreateManagementProbeFailure(
+        string className,
+        ManagementStatus errorCode,
+        int hResult,
+        string? message)
+    {
+        string formattedHResult = FormatHResult(hResult);
+        string detail = string.IsNullOrWhiteSpace(message)
+            ? $"HRESULT {formattedHResult}"
+            : $"{message.Trim()} (HRESULT {formattedHResult})";
+        return new WmiClassProbeResult(
+            className,
+            Available: false,
+            ErrorCode: errorCode.ToString(),
+            Detail: detail);
+    }
+
+    internal static WmiClassProbeResult CreateProbeFailure(string className, Exception exception)
+    {
+        ArgumentNullException.ThrowIfNull(exception);
+        if (exception is ManagementException managementException)
+        {
+            return CreateManagementProbeFailure(
+                className,
+                managementException.ErrorCode,
+                managementException.HResult,
+                managementException.Message);
+        }
+
+        string formattedHResult = FormatHResult(exception.HResult);
+        string errorCode = exception switch
+        {
+            UnauthorizedAccessException => "AccessDenied",
+            COMException when unchecked((uint)exception.HResult) is 0x80070005u or 0x80041003u => "AccessDenied",
+            COMException => formattedHResult,
+            _ => exception.GetType().Name
+        };
+        string detail = string.IsNullOrWhiteSpace(exception.Message)
+            ? $"HRESULT {formattedHResult}"
+            : $"{exception.Message.Trim()} (HRESULT {formattedHResult})";
+        return new WmiClassProbeResult(
+            className,
+            Available: false,
+            ErrorCode: errorCode,
+            Detail: detail);
+    }
+
+    private static WmiClassProbeResult ProbeClassCore(string className, IAppLogger? logger)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(className);
         try
         {
             using ManagementObject? instance = FindFirst(className);
-            return instance is not null;
+            return instance is not null
+                ? new WmiClassProbeResult(className, Available: true, ErrorCode: null, Detail: null)
+                : new WmiClassProbeResult(
+                    className,
+                    Available: false,
+                    ErrorCode: "NotFound",
+                    Detail: "No WMI instance returned.");
         }
-        catch
+        catch (ManagementException exception)
         {
-            return false;
+            WmiClassProbeResult result = CreateManagementProbeFailure(
+                className,
+                exception.ErrorCode,
+                exception.HResult,
+                exception.Message);
+            logger?.Info(
+                $"WMI probe for {AcerProtocol.WmiNamespace}\\{className} unavailable: " +
+                $"{result.ErrorCode} ({result.Detail}).");
+            return result;
+        }
+        catch (UnauthorizedAccessException exception)
+        {
+            WmiClassProbeResult result = CreateProbeFailure(className, exception);
+            logger?.Info(
+                $"WMI probe for {AcerProtocol.WmiNamespace}\\{className} was denied: " +
+                $"{result.ErrorCode} ({result.Detail}).");
+            return result;
+        }
+        catch (COMException exception)
+        {
+            WmiClassProbeResult result = CreateProbeFailure(className, exception);
+            logger?.Info(
+                $"WMI probe for {AcerProtocol.WmiNamespace}\\{className} failed: " +
+                $"{result.ErrorCode} ({result.Detail}).");
+            return result;
+        }
+        catch (Exception exception)
+        {
+            WmiClassProbeResult result = CreateProbeFailure(className, exception);
+            logger?.LogError($"WMI probe for {AcerProtocol.WmiNamespace}\\{className} failed", exception);
+            return result;
         }
     }
+
+    private static string FormatHResult(int hResult) =>
+        string.Create(CultureInfo.InvariantCulture, $"0x{unchecked((uint)hResult):X8}");
 
     private static ManagementObject? FindFirst(string className)
     {

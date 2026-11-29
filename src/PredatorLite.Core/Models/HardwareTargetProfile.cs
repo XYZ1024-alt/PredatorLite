@@ -19,6 +19,7 @@ public enum HardwareTransportKind
 {
     AcerService,
     AcerWmi,
+    AcerCareCenter,
     WindowsDisplay
 }
 

@@ -36,7 +36,7 @@ public static class HardwareTargetProfileCatalog
                 new HardwareControlProfile(
                     HardwareControlCapabilities.BatteryHealth,
                     HardwareTransportKind.AcerWmi,
-                    null,
+                    HardwareTransportKind.AcerCareCenter,
                     RequiresReadBack: true),
                 new HardwareControlProfile(
                     HardwareControlCapabilities.Lighting,
@@ -106,7 +106,7 @@ public static class HardwareTargetProfileCatalog
             new HardwareControlProfile(
                 HardwareControlCapabilities.BatteryHealth,
                 HardwareTransportKind.AcerWmi,
-                null,
+                HardwareTransportKind.AcerCareCenter,
                 RequiresReadBack: true),
             new HardwareControlProfile(
                 HardwareControlCapabilities.Lighting,

@@ -15,7 +15,14 @@ internal static class Program
     private const uint ServiceChangeConfig = 0x0002;
     private const uint ServiceNoChange = 0xFFFFFFFF;
 
-    private static readonly string[] ManagedServices =
+    private static readonly string[] DisableTargetServices =
+    [
+        "AcerDIAgentSvis",
+        "AcerDeviceEnablingServiceV2",
+        "PredatorService"
+    ];
+
+    private static readonly string[] RestorableServices =
     [
         "AcerCCAgentSvis",
         "AcerDIAgentSvis",
@@ -65,8 +72,24 @@ internal static class Program
     internal static bool IsSupportedCommand(string command) =>
         command is "disable" or "restore";
 
+    internal static bool IsDisableTargetService(string serviceName) =>
+        DisableTargetServices.Contains(serviceName, StringComparer.OrdinalIgnoreCase);
+
+    internal static bool IsRestorableService(string serviceName) =>
+        RestorableServices.Contains(serviceName, StringComparer.OrdinalIgnoreCase);
+
     internal static bool IsManagedService(string serviceName) =>
-        ManagedServices.Contains(serviceName, StringComparer.OrdinalIgnoreCase);
+        IsRestorableService(serviceName);
+
+    internal static IReadOnlyList<ServiceBackupItem> SelectServicesToDisable(ServiceBackup backup) =>
+        backup.Services
+            .Where(item => item is not null && IsDisableTargetService(item.Name))
+            .ToArray();
+
+    internal static IReadOnlyList<ServiceBackupItem> SelectServicesToRestore(ServiceBackup backup) =>
+        backup.Services
+            .Where(item => item is not null && IsRestorableService(item.Name))
+            .ToArray();
 
     private static int DisableConflicts(string backupPath)
     {
@@ -82,13 +105,17 @@ internal static class Program
             : new ServiceBackup
             {
                 CreatedUtc = DateTimeOffset.UtcNow,
-                Services = ManagedServices.Select(ReadServiceState).Where(state => state is not null).Cast<ServiceBackupItem>().ToList(),
+                Services = DisableTargetServices
+                    .Select(ReadServiceState)
+                    .Where(state => state is not null)
+                    .Cast<ServiceBackupItem>()
+                    .ToList(),
                 PredatorTaskWasEnabled = IsPredatorTaskEnabled()
             };
         backup.IsApplied = true;
         WriteBackup(backupPath, backup);
 
-        foreach (ServiceBackupItem service in backup.Services)
+        foreach (ServiceBackupItem service in SelectServicesToDisable(backup))
         {
             StopService(service.Name);
             SetStartMode(service.Name, 4);
@@ -111,7 +138,7 @@ internal static class Program
             return 6;
         }
 
-        foreach (ServiceBackupItem service in backup.Services.Where(item => IsManagedService(item.Name)))
+        foreach (ServiceBackupItem service in SelectServicesToRestore(backup))
         {
             SetStartMode(service.Name, checked((uint)service.StartValue));
             if (service.WasRunning)

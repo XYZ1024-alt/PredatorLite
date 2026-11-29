@@ -51,6 +51,12 @@ public sealed class HardwareTargetProfileTests
             profile.ControlProfiles,
             control => control.Control == HardwareControlCapabilities.GpuMux);
         Assert.True(gpuProfile.RequiresReboot);
+        HardwareControlProfile batteryProfile = Assert.Single(
+            profile.ControlProfiles,
+            control => control.Control == HardwareControlCapabilities.BatteryHealth);
+        Assert.Equal(HardwareTransportKind.AcerWmi, batteryProfile.PrimaryTransport);
+        Assert.Equal(HardwareTransportKind.AcerCareCenter, batteryProfile.FallbackTransport);
+        Assert.True(batteryProfile.RequiresReadBack);
         Assert.Contains(DeviceSettingId.PanelDynamicRefresh, profile.UnsupportedDeviceSettings);
         Assert.Contains(DeviceSettingId.SoundMode, profile.UnsupportedDeviceSettings);
     }
@@ -80,6 +86,12 @@ public sealed class HardwareTargetProfileTests
             profile.ControlProfiles,
             control => control.Control == HardwareControlCapabilities.GpuMux);
         Assert.True(gpuProfile.RequiresReboot);
+        HardwareControlProfile batteryProfile = Assert.Single(
+            profile.ControlProfiles,
+            control => control.Control == HardwareControlCapabilities.BatteryHealth);
+        Assert.Equal(HardwareTransportKind.AcerWmi, batteryProfile.PrimaryTransport);
+        Assert.Equal(HardwareTransportKind.AcerCareCenter, batteryProfile.FallbackTransport);
+        Assert.True(batteryProfile.RequiresReadBack);
         Assert.Empty(profile.UnsupportedDeviceSettings);
     }
 

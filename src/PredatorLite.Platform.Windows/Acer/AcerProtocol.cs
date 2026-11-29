@@ -25,7 +25,23 @@ public static class AcerProtocol
     public const uint InitializationPacket = 0;
     public const uint MonitorPacket = 10;
     public const uint QueryPacket = 20;
+    public const uint ConnectedDevicePacket = 30;
+    public const uint LightingEffectCapabilityPacket = 40;
     public const uint SetPacket = 100;
+
+    public const string RequestChallenge = "Request_Challenge";
+    public const string Challenge = "Challenge";
+    public const string Version = "VERSION";
+    public const string SupportOperatingModeCapability = "SUPPORT_OPERATING_MODE_CAPABILITY";
+    public const string SupportFanControl = "SUPPORT_FAN_CONTROL";
+    public const string SupportGpuMode = "SUPPORT_GPU_MODE";
+    public const string SupportGpuModeCapability = "SUPPORT_GPU_MODE_CAPABILITY";
+    public const string SupportLcdOverdrive = "SUPPORT_LCD_OVERDRIVE";
+    public const string SupportAudioMode = "SUPPORT_AUDIO_MODE";
+    public const string SupportKeyboardInfo = "SUPPORT_KEYBOARD_INFO";
+    public const string GetConnectedDevice = "GET_CONNECTED_DEVICE";
+    public const string GetLightingEffectCapability = "GET_LIGHTING_EFFECT_CAPABILITY";
+    public const string Backlight30s = "BACKLIGHT_30S";
 
     public const string GetMonitorData = "GET_MONITOR_DATA";
     public const string Lighting = "LIGHTING";
