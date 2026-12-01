@@ -111,7 +111,7 @@
                 AutomationProperties.Name="{StaticResource Metric.CpuLoad}"
                 Maximum="100"
                 Style="{StaticResource TelemetryProgressBarStyle}"
-                Value="{x:Bind ViewModel.CpuLoadText, Mode=OneWay, Converter={StaticResource PercentStringToDoubleConverter}}" />
+                Value="{x:Bind ViewModel.CpuLoadValue, Mode=OneWay}" />
             </StackPanel>
           </Grid>
 
@@ -236,7 +236,7 @@
                 AutomationProperties.Name="{StaticResource Metric.GpuLoad}"
                 Maximum="100"
                 Style="{StaticResource TelemetryProgressBarStyle}"
-                Value="{x:Bind ViewModel.GpuLoadText, Mode=OneWay, Converter={StaticResource PercentStringToDoubleConverter}}" />
+                Value="{x:Bind ViewModel.GpuLoadValue, Mode=OneWay}" />
             </StackPanel>
           </Grid>
 
@@ -347,7 +347,7 @@
                 AutomationProperties.Name="{StaticResource Metric.Memory}"
                 Maximum="100"
                 Style="{StaticResource TelemetryProgressBarStyle}"
-                Value="{x:Bind ViewModel.MemoryText, Mode=OneWay, Converter={StaticResource PairUsageToPercentConverter}}" />
+                Value="{x:Bind ViewModel.MemoryPercentValue, Mode=OneWay}" />
             </StackPanel>
 
             <StackPanel Grid.Column="1" Spacing="6">
@@ -369,7 +369,7 @@
                 AutomationProperties.Name="{StaticResource Metric.Vram}"
                 Maximum="100"
                 Style="{StaticResource TelemetryProgressBarStyle}"
-                Value="{x:Bind ViewModel.VramText, Mode=OneWay, Converter={StaticResource PairUsageToPercentConverter}}" />
+                Value="{x:Bind ViewModel.VramPercentValue, Mode=OneWay}" />
             </StackPanel>
           </Grid>
 

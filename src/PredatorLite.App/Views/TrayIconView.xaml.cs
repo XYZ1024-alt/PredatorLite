@@ -28,7 +28,15 @@ public sealed partial class TrayIconView : UserControl, IDisposable
         ExitMenuItem.Text = localization.Get("Action.Exit");
     }
 
-    public void ForceCreate() => TrayIcon.ForceCreate(enablesEfficiencyMode: false);
+    public void ForceCreate()
+    {
+        if (Program.IsIsolatedStartupMeasurementActive)
+        {
+            TrayIcon.Id = Guid.NewGuid();
+        }
+
+        TrayIcon.ForceCreate(enablesEfficiencyMode: false);
+    }
 
     public static void SetWindowVisible(bool visible)
     {

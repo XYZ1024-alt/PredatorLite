@@ -1,9 +1,11 @@
 using System.Diagnostics.CodeAnalysis;
+using System.Text.Json;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using PredatorLite.App.Services;
 using PredatorLite.App.ViewModels;
 using PredatorLite.Core.Abstractions;
+using PredatorLite.Core.Models;
 using PredatorLite.Core.Services;
 using PredatorLite.Platform.Windows;
 using PredatorLite.Platform.Windows.SystemIntegration;
@@ -42,6 +44,7 @@ public partial class App : Application
         _logger = new FileAppLogger();
 
         LocalizationService? localization = null;
+        JsonSettingsStore? settingsStore = null;
         try
         {
             if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 26100))
@@ -49,9 +52,22 @@ public partial class App : Application
                 throw new PlatformNotSupportedException("PredatorLite requires Windows 11 24H2 or later.");
             }
 
+            string[] commandLineArguments = Environment.GetCommandLineArgs();
+            bool startHidden =
+                Program.IsStartupTaskActivation ||
+                commandLineArguments.Skip(1).Any(argument =>
+                    string.Equals(argument, "--background", StringComparison.OrdinalIgnoreCase));
+            bool startupTrayOnly = commandLineArguments.Skip(1).Any(argument =>
+                string.Equals(argument, "--startup-tray-only", StringComparison.OrdinalIgnoreCase));
+
+            settingsStore = new JsonSettingsStore();
+            string startupLanguage = startupTrayOnly
+                ? "zh-CN"
+                : TryReadStartupLanguage(settingsStore.SettingsPath);
+
             DispatcherQueue dispatcher = DispatcherQueue.GetForCurrentThread();
             localization = new LocalizationService();
-            localization.SetLanguage("zh-CN");
+            localization.SetLanguage(startupLanguage);
             StartupTelemetry.Mark("localization-ready");
             MainWindow? window = null;
             DesktopUserInteraction interaction = new(
@@ -91,7 +107,7 @@ public partial class App : Application
             FanGuardClient fanGuard = new(_logger);
             _viewModel = new MainViewModel(
                 new PredatorPlatform(_logger, fanGuard),
-                new JsonSettingsStore(),
+                settingsStore,
                 _logger,
                 new QuickAccessModeKeySource(_logger),
                 fanGuard,
@@ -103,13 +119,6 @@ public partial class App : Application
                 applicationVersion,
                 new WinUiDispatcher(dispatcher, _logger));
 
-            string[] commandLineArguments = Environment.GetCommandLineArgs();
-            bool startHidden =
-                Program.IsStartupTaskActivation ||
-                commandLineArguments.Skip(1).Any(argument =>
-                    string.Equals(argument, "--background", StringComparison.OrdinalIgnoreCase));
-            bool startupTrayOnly = commandLineArguments.Skip(1).Any(argument =>
-                string.Equals(argument, "--startup-tray-only", StringComparison.OrdinalIgnoreCase));
             window = new MainWindow(
                 _viewModel,
                 localization,
@@ -147,6 +156,11 @@ public partial class App : Application
         }
         catch (Exception exception)
         {
+            if (_viewModel is null)
+            {
+                settingsStore?.Dispose();
+            }
+
             _logger.LogError("PredatorLite startup failed", exception);
             string message = localization?.Get("Status.InitializationFailed") ??
                 "PredatorLite could not initialize. Review the logs for details.";
@@ -237,4 +251,116 @@ public partial class App : Application
 
     private void OnUnhandledProcessException(object? sender, System.UnhandledExceptionEventArgs e) =>
         _logger?.LogError("Unhandled process exception", e.ExceptionObject as Exception);
+
+    private static string TryReadStartupLanguage(string settingsPath)
+    {
+        try
+        {
+            if (!File.Exists(settingsPath))
+            {
+                return "zh-CN";
+            }
+
+            using FileStream stream = new(
+                settingsPath,
+                FileMode.Open,
+                FileAccess.Read,
+                FileShare.ReadWrite | FileShare.Delete);
+            if (stream.Length <= 0 || stream.Length > 64 * 1024)
+            {
+                return "zh-CN";
+            }
+
+            byte[] buffer = new byte[(int)stream.Length];
+            int bytesRead = stream.ReadAtLeast(buffer, buffer.Length, throwOnEndOfStream: false);
+            if (bytesRead <= 0)
+            {
+                return "zh-CN";
+            }
+
+            ReadOnlySpan<byte> json = buffer.AsSpan(0, bytesRead);
+            if (json.Length >= 3 && json[0] == 0xEF && json[1] == 0xBB && json[2] == 0xBF)
+            {
+                json = json[3..];
+            }
+
+            Utf8JsonReader reader = new(json);
+            if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject)
+            {
+                return "zh-CN";
+            }
+
+            int? schemaVersion = null;
+            string? language = null;
+            while (reader.Read())
+            {
+                if (reader.TokenType == JsonTokenType.EndObject)
+                {
+                    break;
+                }
+
+                if (reader.TokenType != JsonTokenType.PropertyName)
+                {
+                    continue;
+                }
+
+                if (IsJsonPropertyName(ref reader, "SchemaVersion"u8, "SchemaVersion"))
+                {
+                    if (reader.Read())
+                    {
+                        if (reader.TokenType == JsonTokenType.Number &&
+                            reader.TryGetInt32(out int version))
+                        {
+                            schemaVersion = version;
+                        }
+                        else if (reader.TokenType is JsonTokenType.StartObject or JsonTokenType.StartArray)
+                        {
+                            reader.Skip();
+                        }
+                    }
+                }
+                else if (IsJsonPropertyName(ref reader, "Language"u8, "Language"))
+                {
+                    if (reader.Read())
+                    {
+                        if (reader.TokenType == JsonTokenType.String)
+                        {
+                            language = reader.GetString();
+                        }
+                        else if (reader.TokenType is JsonTokenType.StartObject or JsonTokenType.StartArray)
+                        {
+                            reader.Skip();
+                        }
+                    }
+                }
+                else
+                {
+                    reader.Skip();
+                }
+
+                if (schemaVersion.HasValue && language is not null)
+                {
+                    break;
+                }
+            }
+
+            if (schemaVersion == AppSettings.CurrentSchemaVersion &&
+                string.Equals(language, "en-US", StringComparison.OrdinalIgnoreCase))
+            {
+                return "en-US";
+            }
+        }
+        catch
+        {
+        }
+
+        return "zh-CN";
+    }
+
+    private static bool IsJsonPropertyName(
+        ref Utf8JsonReader reader,
+        ReadOnlySpan<byte> expectedUtf8,
+        string expectedName) =>
+        reader.ValueTextEquals(expectedUtf8) ||
+        string.Equals(reader.GetString(), expectedName, StringComparison.OrdinalIgnoreCase);
 }

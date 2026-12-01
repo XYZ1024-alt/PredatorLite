@@ -33,16 +33,21 @@ public partial class MainViewModel : ObservableObject, IAsyncDisposable
     private readonly Version _applicationVersion;
     private readonly IUiDispatcher _uiDispatcher;
     private readonly SemaphoreSlim _hardwareGate = new(1, 1);
+    private readonly SemaphoreSlim _servicesGate = new(1, 1);
+    private readonly SemaphoreSlim _telemetryWakeup = new(0, 1);
     private readonly CancellationTokenSource _lifetime = new();
 
     private AppSettings _settings = new();
     private DeviceCapabilities? _capabilities;
     private HardwareSnapshot _snapshot = new();
+    private HardwareSnapshot? _lastUiSnapshot;
+    private HardwareSnapshot? _lastOsdSnapshot;
     private IReadOnlyDictionary<DeviceSettingId, DeviceSettingState> _deviceSettingStates =
         new Dictionary<DeviceSettingId, DeviceSettingState>();
     private Task? _monitorTask;
     private Task? _criticalInitializationTask;
     private Task? _deferredInitializationTask;
+    private Task? _servicesLoadTask;
     private OperatingMode? _pendingStartupMode;
     private bool _startupRestoreAwaitingBackend;
     private bool? _lastAcState;
@@ -55,6 +60,9 @@ public partial class MainViewModel : ObservableObject, IAsyncDisposable
     private int _systemResumePending;
     private int _telemetryRefreshRequested;
     private bool _isWindowVisible;
+    private bool _extendedTelemetryEnabled;
+    private bool _primaryGpuTemperatureAvailable;
+    private bool _servicesLoaded;
     private bool _modeKeyStarted;
     private bool _settingsLoaded;
     private bool _disposed;
@@ -85,6 +93,7 @@ public partial class MainViewModel : ObservableObject, IAsyncDisposable
         IsServiceManagementAvailable = serviceManagementAvailable;
         _applicationVersion = applicationVersion;
         _uiDispatcher = uiDispatcher;
+        CurrentLanguage = localization.CurrentLanguage;
         StatusMessage = "PredatorLite";
         UpdateStatusText = localization.Get(
             updateService is null
@@ -186,7 +195,12 @@ public partial class MainViewModel : ObservableObject, IAsyncDisposable
         }
 
         _isWindowVisible = visible;
-        UpdateExtendedTelemetryState();
+        if (visible)
+        {
+            ApplySnapshot(_snapshot);
+        }
+
+        UpdateExtendedTelemetryState(requestRefresh: visible, signalIntervalChange: !visible);
     }
 
     public string CpuLabel => _localization.Get("Label.Cpu");
@@ -314,7 +328,13 @@ public partial class MainViewModel : ObservableObject, IAsyncDisposable
     public partial string CpuLoadText { get; set; } = "--";
 
     [ObservableProperty]
+    public partial double CpuLoadValue { get; set; }
+
+    [ObservableProperty]
     public partial string GpuLoadText { get; set; } = "--";
+
+    [ObservableProperty]
+    public partial double GpuLoadValue { get; set; }
 
     [ObservableProperty]
     public partial string CpuFanText { get; set; } = "--";
@@ -335,7 +355,13 @@ public partial class MainViewModel : ObservableObject, IAsyncDisposable
     public partial string MemoryText { get; set; } = "--";
 
     [ObservableProperty]
+    public partial double MemoryPercentValue { get; set; }
+
+    [ObservableProperty]
     public partial string VramText { get; set; } = "--";
+
+    [ObservableProperty]
+    public partial double VramPercentValue { get; set; }
 
     [ObservableProperty]
     public partial string BatteryText { get; set; } = "--";
@@ -622,10 +648,19 @@ public partial class MainViewModel : ObservableObject, IAsyncDisposable
                 _logger.LogError("Deferred capability probe failed", exception);
             }
 
-            UpdateExtendedTelemetryState();
+            bool initialExtended = _isWindowVisible && SelectedSection == AppSection.Monitor;
+            SetPlatformExtendedTelemetryEnabled(initialExtended);
+            Interlocked.Exchange(ref _telemetryRefreshRequested, 0);
+            _ = _telemetryWakeup.Wait(0);
             try
             {
                 HardwareSnapshot snapshot = await _platform.ReadSnapshotAsync(_lifetime.Token);
+                if (!initialExtended)
+                {
+                    _primaryGpuTemperatureAvailable = snapshot.GpuTemperatureC.HasValue;
+                }
+
+                UpdateExtendedTelemetryState(requestRefresh: false);
                 _snapshot = snapshot;
                 ApplySnapshot(snapshot);
                 bool resumeConsumed = await RestoreOperatingModeAfterResumeAsync(
@@ -677,19 +712,6 @@ public partial class MainViewModel : ObservableObject, IAsyncDisposable
             }
 
             IntegrationsReady = true;
-
-            try
-            {
-                await RefreshServicesCoreAsync(_lifetime.Token);
-            }
-            catch (OperationCanceledException) when (_lifetime.IsCancellationRequested)
-            {
-                return;
-            }
-            catch (Exception exception)
-            {
-                _logger.LogError("Deferred service inventory failed", exception);
-            }
 
             StartupTelemetry.Mark("deferred-ready");
             _logger.Info(
@@ -752,7 +774,7 @@ public partial class MainViewModel : ObservableObject, IAsyncDisposable
                 _customFanActive = false;
                 _activeFanCurve = null;
                 FanGuardActive = false;
-                UpdateExtendedTelemetryState();
+                UpdateExtendedTelemetryState(requestRefresh: false, signalIntervalChange: true);
             }
 
             ApplyResult result = await _platform.SetOperatingModeAsync(mode, _lifetime.Token);
@@ -827,7 +849,7 @@ public partial class MainViewModel : ObservableObject, IAsyncDisposable
                 }
 
                 FanGuardActive = mode == FanMode.Max && _fanGuard.IsActive;
-                UpdateExtendedTelemetryState();
+                UpdateExtendedTelemetryState(requestRefresh: false, signalIntervalChange: true);
                 await SaveSettingsAsync();
             }
             else if (mode == FanMode.Max)
@@ -872,13 +894,27 @@ public partial class MainViewModel : ObservableObject, IAsyncDisposable
         {
             bool wasCustomActive = _customFanActive && _activeFanCurve is not null;
             FanCurve? previousCurve = _activeFanCurve;
-            _platform.SetExtendedTelemetryEnabled(true);
+            if (!_primaryGpuTemperatureAvailable)
+            {
+                SetPlatformExtendedTelemetryEnabled(true);
+            }
+
+            bool readWithExtended = _extendedTelemetryEnabled;
             _snapshot = await _platform.ReadSnapshotAsync(_lifetime.Token);
+            if (!_snapshot.GpuTemperatureC.HasValue && !readWithExtended)
+            {
+                _primaryGpuTemperatureAvailable = false;
+                SetPlatformExtendedTelemetryEnabled(true);
+                readWithExtended = true;
+                _snapshot = await _platform.ReadSnapshotAsync(_lifetime.Token);
+            }
+
+            UpdatePrimaryGpuTemperatureAvailability(_snapshot, readWithExtended);
             ApplySnapshot(_snapshot);
             UpdateTelemetryFreshness(_snapshot);
             if (!await _fanGuard.StartAsync(_lifetime.Token))
             {
-                UpdateExtendedTelemetryState();
+                UpdateExtendedTelemetryState(requestRefresh: false, signalIntervalChange: true);
                 OnPropertyChanged(nameof(CurrentFanMode));
                 PublishError(_localization.Get("Status.FanGuardFailed"));
                 return;
@@ -903,7 +939,7 @@ public partial class MainViewModel : ObservableObject, IAsyncDisposable
                 CurrentFanModeName = LocalizeFanMode(FanMode.Custom);
                 FanGuardActive = true;
                 ValidateFanCurve();
-                UpdateExtendedTelemetryState();
+                UpdateExtendedTelemetryState(requestRefresh: false, signalIntervalChange: true);
                 await SaveSettingsAsync();
             }
             else
@@ -922,7 +958,7 @@ public partial class MainViewModel : ObservableObject, IAsyncDisposable
                     FanGuardActive = false;
                 }
 
-                UpdateExtendedTelemetryState();
+                UpdateExtendedTelemetryState(requestRefresh: false, signalIntervalChange: true);
                 OnPropertyChanged(nameof(CurrentFanMode));
             }
 
@@ -1027,7 +1063,13 @@ public partial class MainViewModel : ObservableObject, IAsyncDisposable
             if (result.IsSuccess)
             {
                 _settings.PreferredRefreshRate = SelectedRefreshRate;
-                RefreshRateText = $"{SelectedRefreshRate} Hz";
+                _snapshot = _snapshot with { DisplayRefreshRate = SelectedRefreshRate };
+                if (_lastUiSnapshot is not null)
+                {
+                    _lastUiSnapshot = _lastUiSnapshot with { DisplayRefreshRate = SelectedRefreshRate };
+                }
+
+                RefreshRateText = string.Create(CultureInfo.CurrentCulture, $"{SelectedRefreshRate} Hz");
                 await SaveSettingsAsync();
             }
 
@@ -1126,6 +1168,37 @@ public partial class MainViewModel : ObservableObject, IAsyncDisposable
         await SaveSettingsAsync();
         StatusIsError = false;
         StatusMessage = _localization.Get("Status.SettingsSaved");
+    }
+
+    public Task EnsureServicesLoadedAsync()
+    {
+        if (_disposed || _servicesLoaded || ManagedServices.Count > 0)
+        {
+            return Task.CompletedTask;
+        }
+
+        if (_servicesLoadTask is { IsCompleted: false })
+        {
+            return _servicesLoadTask;
+        }
+
+        _servicesLoadTask = EnsureServicesLoadedCoreAsync();
+        return _servicesLoadTask;
+    }
+
+    private async Task EnsureServicesLoadedCoreAsync()
+    {
+        try
+        {
+            await RefreshServicesCoreAsync(_lifetime.Token);
+        }
+        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested)
+        {
+        }
+        catch (Exception exception)
+        {
+            _logger.LogError("Lazy service inventory failed", exception);
+        }
     }
 
     [RelayCommand]
@@ -1231,6 +1304,16 @@ public partial class MainViewModel : ObservableObject, IAsyncDisposable
         IsBusy = true;
         try
         {
+            if (_servicesLoadTask is { IsCompleted: false } servicesLoadTask)
+            {
+                await servicesLoadTask;
+            }
+
+            if (ManagedServices.Count == 0)
+            {
+                await RefreshServicesCoreAsync(_lifetime.Token);
+            }
+
             ControlInterfaceDiagnostics controlInterfaces =
                 await _platform.GetControlInterfaceDiagnosticsAsync(_lifetime.Token);
             await DiagnosticsExporter.ExportAsync(
@@ -1401,6 +1484,17 @@ public partial class MainViewModel : ObservableObject, IAsyncDisposable
             }
         }
 
+        if (_servicesLoadTask is not null)
+        {
+            try
+            {
+                await _servicesLoadTask.ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+            }
+        }
+
         _modeKeySource.ModeKeyPressed -= OnModeKeyPressed;
         if (_monitorTask is not null)
         {
@@ -1431,6 +1525,8 @@ public partial class MainViewModel : ObservableObject, IAsyncDisposable
         _updateService?.Dispose();
         _interaction.Dispose();
         _hardwareGate.Dispose();
+        _servicesGate.Dispose();
+        _telemetryWakeup.Dispose();
         _lifetime.Dispose();
         GC.SuppressFinalize(this);
     }
@@ -1546,65 +1642,220 @@ public partial class MainViewModel : ObservableObject, IAsyncDisposable
     private void ApplySnapshot(HardwareSnapshot snapshot)
     {
         _snapshot = snapshot;
-        CpuTemperatureValue = ClampPercent(snapshot.CpuTemperatureC);
-        GpuTemperatureValue = ClampPercent(snapshot.GpuTemperatureC);
-        BatteryPercentValue = ClampPercent(snapshot.BatteryPercent);
-        CpuTemperatureText = FormatNumber(snapshot.CpuTemperatureC, " °C", 0);
-        GpuTemperatureText = FormatNumber(snapshot.GpuTemperatureC, " °C", 0);
-        CpuLoadText = FormatNumber(snapshot.CpuLoadPercent, " %", 0);
-        GpuLoadText = FormatNumber(snapshot.GpuLoadPercent, " %", 0);
-        CpuFanText = FormatNumber(snapshot.CpuFanRpm, " RPM", 0);
-        GpuFanText = FormatNumber(snapshot.GpuFanRpm, " RPM", 0);
-        GpuPowerText = FormatNumber(snapshot.GpuPowerWatts, " W", 1);
-        CpuClockText = FormatNumber(snapshot.CpuClockMhz, " MHz", 0);
-        GpuClockText = FormatNumber(snapshot.GpuClockMhz, " MHz", 0);
-        MemoryText = FormatPair(snapshot.MemoryUsedGb, snapshot.MemoryTotalGb, " GB");
-        VramText = FormatPair(snapshot.VramUsedGb, snapshot.VramTotalGb, " GB");
-        BatteryText = FormatNumber(snapshot.BatteryPercent, " %", 0);
-        PowerSourceText = snapshot.IsOnAcPower switch
-        {
-            true => _localization.Get("Power.Ac"),
-            false => _localization.Get("Power.Battery"),
-            null => "--"
-        };
-        RefreshRateText = FormatNumber(snapshot.DisplayRefreshRate, " Hz", 0);
-
         if (snapshot.OperatingMode is OperatingMode operatingMode)
         {
             CurrentOperatingMode = operatingMode;
-            CurrentOperatingModeName = LocalizeMode(operatingMode);
         }
 
         if (snapshot.FanMode is FanMode fanMode)
         {
             CurrentFanMode = fanMode;
-            CurrentFanModeName = LocalizeFanMode(fanMode);
         }
 
         if (snapshot.GpuMuxMode is GpuMuxMode muxMode)
         {
             CurrentGpuMuxMode = muxMode;
+        }
+
+        if (_isWindowVisible)
+        {
+            ApplySnapshotToUi(snapshot);
+        }
+        else if (ShowOsd)
+        {
+            ApplySnapshotToOsd(snapshot);
+        }
+        else
+        {
+            _lastUiSnapshot = null;
+            _lastOsdSnapshot = null;
+        }
+    }
+
+    private void ApplySnapshotToOsd(HardwareSnapshot snapshot)
+    {
+        HardwareSnapshot? previous = _lastOsdSnapshot;
+        _lastUiSnapshot = null;
+        _lastOsdSnapshot = snapshot;
+
+        if (previous is null || previous.CpuTemperatureC != snapshot.CpuTemperatureC)
+        {
+            CpuTemperatureText = FormatNumber(snapshot.CpuTemperatureC, " °C");
+        }
+
+        if (previous is null || previous.GpuTemperatureC != snapshot.GpuTemperatureC)
+        {
+            GpuTemperatureText = FormatNumber(snapshot.GpuTemperatureC, " °C");
+        }
+
+        if (previous is null || previous.CpuFanRpm != snapshot.CpuFanRpm)
+        {
+            CpuFanText = FormatNumber(snapshot.CpuFanRpm, " RPM");
+        }
+
+        if (snapshot.OperatingMode is OperatingMode operatingMode)
+        {
+            CurrentOperatingModeName = LocalizeMode(operatingMode);
+        }
+
+        if (snapshot.FanMode is FanMode fanMode)
+        {
+            CurrentFanModeName = LocalizeFanMode(fanMode);
+        }
+    }
+
+    private void ApplySnapshotToUi(HardwareSnapshot snapshot)
+    {
+        HardwareSnapshot? previous = _lastUiSnapshot;
+        _lastUiSnapshot = snapshot;
+        _lastOsdSnapshot = snapshot;
+
+        if (previous is null || previous.CpuTemperatureC != snapshot.CpuTemperatureC)
+        {
+            CpuTemperatureValue = ClampPercent(snapshot.CpuTemperatureC);
+            CpuTemperatureText = FormatNumber(snapshot.CpuTemperatureC, " °C");
+        }
+
+        if (previous is null || previous.GpuTemperatureC != snapshot.GpuTemperatureC)
+        {
+            GpuTemperatureValue = ClampPercent(snapshot.GpuTemperatureC);
+            GpuTemperatureText = FormatNumber(snapshot.GpuTemperatureC, " °C");
+        }
+
+        if (previous is null || previous.CpuLoadPercent != snapshot.CpuLoadPercent)
+        {
+            CpuLoadValue = ClampPercent(snapshot.CpuLoadPercent);
+            CpuLoadText = FormatNumber(snapshot.CpuLoadPercent, " %", 0);
+        }
+
+        if (previous is null || previous.GpuLoadPercent != snapshot.GpuLoadPercent)
+        {
+            GpuLoadValue = ClampPercent(snapshot.GpuLoadPercent);
+            GpuLoadText = FormatNumber(snapshot.GpuLoadPercent, " %", 0);
+        }
+
+        if (previous is null || previous.CpuFanRpm != snapshot.CpuFanRpm)
+        {
+            CpuFanText = FormatNumber(snapshot.CpuFanRpm, " RPM");
+        }
+
+        if (previous is null || previous.GpuFanRpm != snapshot.GpuFanRpm)
+        {
+            GpuFanText = FormatNumber(snapshot.GpuFanRpm, " RPM");
+        }
+
+        if (previous is null || previous.GpuPowerWatts != snapshot.GpuPowerWatts)
+        {
+            GpuPowerText = FormatNumber(snapshot.GpuPowerWatts, " W", 1);
+        }
+
+        if (previous is null || previous.CpuClockMhz != snapshot.CpuClockMhz)
+        {
+            CpuClockText = FormatNumber(snapshot.CpuClockMhz, " MHz", 0);
+        }
+
+        if (previous is null || previous.GpuClockMhz != snapshot.GpuClockMhz)
+        {
+            GpuClockText = FormatNumber(snapshot.GpuClockMhz, " MHz", 0);
+        }
+
+        if (previous is null ||
+            previous.MemoryUsedGb != snapshot.MemoryUsedGb ||
+            previous.MemoryTotalGb != snapshot.MemoryTotalGb)
+        {
+            MemoryPercentValue = ComputeUsagePercent(snapshot.MemoryUsedGb, snapshot.MemoryTotalGb);
+            MemoryText = FormatPair(snapshot.MemoryUsedGb, snapshot.MemoryTotalGb, " GB");
+        }
+
+        if (previous is null ||
+            previous.VramUsedGb != snapshot.VramUsedGb ||
+            previous.VramTotalGb != snapshot.VramTotalGb)
+        {
+            VramPercentValue = ComputeUsagePercent(snapshot.VramUsedGb, snapshot.VramTotalGb);
+            VramText = FormatPair(snapshot.VramUsedGb, snapshot.VramTotalGb, " GB");
+        }
+
+        if (previous is null || previous.BatteryPercent != snapshot.BatteryPercent)
+        {
+            BatteryPercentValue = ClampPercent(snapshot.BatteryPercent);
+            BatteryText = FormatNumber(snapshot.BatteryPercent, " %");
+        }
+
+        if (previous is null || previous.IsOnAcPower != snapshot.IsOnAcPower)
+        {
+            PowerSourceText = snapshot.IsOnAcPower switch
+            {
+                true => _localization.Get("Power.Ac"),
+                false => _localization.Get("Power.Battery"),
+                null => "--"
+            };
+        }
+
+        if (previous is null || previous.DisplayRefreshRate != snapshot.DisplayRefreshRate)
+        {
+            RefreshRateText = FormatNumber(snapshot.DisplayRefreshRate, " Hz");
+        }
+
+        if (snapshot.OperatingMode is OperatingMode operatingMode)
+        {
+            CurrentOperatingModeName = LocalizeMode(operatingMode);
+        }
+
+        if (snapshot.FanMode is FanMode fanMode)
+        {
+            CurrentFanModeName = LocalizeFanMode(fanMode);
+        }
+
+        if (snapshot.GpuMuxMode is GpuMuxMode muxMode)
+        {
             CurrentGpuMuxModeName = LocalizeMuxMode(muxMode);
         }
     }
 
     private async Task MonitorAsync(CancellationToken cancellationToken)
     {
-        using PeriodicTimer timer = new(TelemetryPollingPolicy.ActiveInterval);
-        DateTimeOffset nextRead = DateTimeOffset.UtcNow.Add(GetTelemetryPollingInterval());
-        while (await timer.WaitForNextTickAsync(cancellationToken))
+        long lastPollTimestamp = Stopwatch.GetTimestamp();
+        while (!cancellationToken.IsCancellationRequested)
         {
-            DateTimeOffset now = DateTimeOffset.UtcNow;
-            if (Interlocked.Exchange(ref _telemetryRefreshRequested, 0) == 0 &&
-                now < nextRead)
+            TimeSpan interval = GetTelemetryPollingInterval();
+            TimeSpan elapsed = Stopwatch.GetElapsedTime(lastPollTimestamp);
+            bool immediateRefresh = Interlocked.Exchange(ref _telemetryRefreshRequested, 0) != 0;
+            if (immediateRefresh)
             {
-                continue;
+                _ = _telemetryWakeup.Wait(0, CancellationToken.None);
+            }
+            else if (elapsed < interval)
+            {
+                TimeSpan remaining = interval - elapsed;
+                try
+                {
+                    bool signaled = await _telemetryWakeup.WaitAsync(remaining, cancellationToken);
+                    if (signaled)
+                    {
+                        continue;
+                    }
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    break;
+                }
+                catch (ObjectDisposedException)
+                {
+                    break;
+                }
+
+                if (Interlocked.Exchange(ref _telemetryRefreshRequested, 0) == 0 &&
+                    Stopwatch.GetElapsedTime(lastPollTimestamp) < GetTelemetryPollingInterval())
+                {
+                    continue;
+                }
             }
 
-            nextRead = now.Add(GetTelemetryPollingInterval());
             try
             {
+                bool readWithExtended = _extendedTelemetryEnabled;
                 HardwareSnapshot snapshot = await _platform.ReadSnapshotAsync(cancellationToken);
+                UpdatePrimaryGpuTemperatureAvailability(snapshot, readWithExtended);
                 UpdateTelemetryFreshness(snapshot);
                 ApplySnapshot(snapshot);
                 bool resumeConsumed = await RestoreOperatingModeAfterResumeAsync(
@@ -1627,6 +1878,10 @@ public partial class MainViewModel : ObservableObject, IAsyncDisposable
             {
                 _logger.LogError("Telemetry refresh failed", exception);
                 MarkTelemetryFailure();
+            }
+            finally
+            {
+                lastPollTimestamp = Stopwatch.GetTimestamp();
             }
         }
     }
@@ -1778,7 +2033,7 @@ public partial class MainViewModel : ObservableObject, IAsyncDisposable
             _customFanActive = false;
             _activeFanCurve = null;
             FanGuardActive = false;
-            UpdateExtendedTelemetryState();
+            UpdateExtendedTelemetryState(requestRefresh: false, signalIntervalChange: true);
         }
 
         ApplyResult result = await _platform.EnsureOperatingModeAsync(mode, cancellationToken);
@@ -1800,7 +2055,16 @@ public partial class MainViewModel : ObservableObject, IAsyncDisposable
             if (result.IsSuccess)
             {
                 SelectedRefreshRate = rate;
-                RefreshRateText = $"{rate} Hz";
+                _snapshot = _snapshot with { DisplayRefreshRate = rate };
+                if (_lastUiSnapshot is not null)
+                {
+                    _lastUiSnapshot = _lastUiSnapshot with { DisplayRefreshRate = rate };
+                }
+
+                if (_isWindowVisible)
+                {
+                    RefreshRateText = string.Create(CultureInfo.CurrentCulture, $"{rate} Hz");
+                }
             }
         }
         finally
@@ -1816,7 +2080,7 @@ public partial class MainViewModel : ObservableObject, IAsyncDisposable
             _customFanActive = false;
             _activeFanCurve = null;
             FanGuardActive = false;
-            UpdateExtendedTelemetryState();
+            UpdateExtendedTelemetryState(requestRefresh: false, signalIntervalChange: true);
             _logger.Info("FanGuard is no longer active; custom fan updates stopped.");
             return;
         }
@@ -1840,7 +2104,7 @@ public partial class MainViewModel : ObservableObject, IAsyncDisposable
                 _activeFanCurve = null;
                 FanGuardActive = false;
                 await _fanGuard.StopAsync();
-                UpdateExtendedTelemetryState();
+                UpdateExtendedTelemetryState(requestRefresh: false, signalIntervalChange: true);
                 PublishResult(result);
                 return;
             }
@@ -1857,16 +2121,28 @@ public partial class MainViewModel : ObservableObject, IAsyncDisposable
 
     private async Task RefreshServicesCoreAsync(CancellationToken cancellationToken)
     {
-        IReadOnlyList<ManagedServiceInfo> services = await _platform.GetManagedServicesAsync(cancellationToken);
-        ManagedServices.Clear();
-        foreach (ManagedServiceInfo service in services)
+        await _servicesGate.WaitAsync(cancellationToken);
+        try
         {
-            ManagedServices.Add(service);
+            IReadOnlyList<ManagedServiceInfo> services = await _platform.GetManagedServicesAsync(cancellationToken);
+            ManagedServices.Clear();
+            foreach (ManagedServiceInfo service in services)
+            {
+                ManagedServices.Add(service);
+            }
+
+            _servicesLoaded = true;
+        }
+        finally
+        {
+            _servicesGate.Release();
         }
     }
 
     private void RebuildLocalizedValues()
     {
+        _lastUiSnapshot = null;
+        _lastOsdSnapshot = null;
         if (_capabilities is not null)
         {
             CompatibilityMessage = LocalizeCompatibility(_capabilities);
@@ -2151,30 +2427,125 @@ public partial class MainViewModel : ObservableObject, IAsyncDisposable
 
     private static double ClampPercent(int? value) => Math.Clamp(value ?? 0, 0, 100);
 
-    private static string FormatNumber(double? value, string suffix, int decimals) => value.HasValue
-        ? $"{Math.Round(value.Value, decimals).ToString($"F{decimals}", CultureInfo.CurrentCulture)}{suffix}"
-        : "--";
+    private static double ClampPercent(double? value) =>
+        value is double numeric && double.IsFinite(numeric)
+            ? Math.Clamp(numeric, 0d, 100d)
+            : 0d;
 
-    private static string FormatNumber(int? value, string suffix, int decimals) =>
-        FormatNumber(value.HasValue ? (double?)value.Value : null, suffix, decimals);
+    private static double ComputeUsagePercent(double? used, double? total) =>
+        used is double usedValue &&
+        total is double totalValue &&
+        double.IsFinite(usedValue) &&
+        double.IsFinite(totalValue) &&
+        totalValue > 0d
+            ? Math.Clamp(usedValue / totalValue * 100d, 0d, 100d)
+            : 0d;
+
+    private static string FormatNumber(double? value, string suffix, int decimals)
+    {
+        if (!value.HasValue)
+        {
+            return "--";
+        }
+
+        double rounded = Math.Round(value.Value, decimals);
+        return decimals switch
+        {
+            0 => string.Create(CultureInfo.CurrentCulture, $"{rounded:F0}{suffix}"),
+            1 => string.Create(CultureInfo.CurrentCulture, $"{rounded:F1}{suffix}"),
+            _ => $"{rounded.ToString($"F{decimals}", CultureInfo.CurrentCulture)}{suffix}"
+        };
+    }
+
+    private static string FormatNumber(int? value, string suffix) => value.HasValue
+        ? string.Create(CultureInfo.CurrentCulture, $"{value.Value}{suffix}")
+        : "--";
 
     private static string FormatPair(double? used, double? total, string suffix) =>
         used.HasValue && total.HasValue
-            ? $"{used.Value:F1} / {total.Value:F1}{suffix}"
+            ? string.Create(CultureInfo.CurrentCulture, $"{used.Value:F1} / {total.Value:F1}{suffix}")
             : "--";
 
     private TimeSpan GetTelemetryPollingInterval() =>
         TelemetryPollingPolicy.GetInterval(_isWindowVisible, ShowOsd, _customFanActive);
 
-    private void UpdateExtendedTelemetryState()
+    private void SetPlatformExtendedTelemetryEnabled(bool enabled)
     {
-        _platform.SetExtendedTelemetryEnabled(
-            TelemetryPollingPolicy.ShouldEnableExtendedTelemetry(
-                _isWindowVisible,
-                SelectedSection == AppSection.Monitor,
-                ShowOsd,
-                _customFanActive));
+        _extendedTelemetryEnabled = enabled;
+        _platform.SetExtendedTelemetryEnabled(enabled);
+    }
+
+    private void UpdatePrimaryGpuTemperatureAvailability(
+        HardwareSnapshot snapshot,
+        bool readWithExtendedTelemetry)
+    {
+        bool? observed = null;
+        if (!readWithExtendedTelemetry)
+        {
+            observed = snapshot.GpuTemperatureC.HasValue;
+        }
+        else if (!snapshot.GpuTemperatureC.HasValue)
+        {
+            observed = false;
+        }
+
+        if (observed is not bool available || _primaryGpuTemperatureAvailable == available)
+        {
+            return;
+        }
+
+        _primaryGpuTemperatureAvailable = available;
+        UpdateExtendedTelemetryState(requestRefresh: !available && (ShowOsd || _customFanActive));
+    }
+
+    private void UpdateExtendedTelemetryState(
+        bool requestRefresh = false,
+        bool signalIntervalChange = false)
+    {
+        bool shouldEnable = TelemetryPollingPolicy.ShouldEnableExtendedTelemetry(
+            _isWindowVisible,
+            SelectedSection == AppSection.Monitor,
+            ShowOsd,
+            _customFanActive,
+            _primaryGpuTemperatureAvailable);
+        bool enabledNow = shouldEnable && !_extendedTelemetryEnabled;
+        SetPlatformExtendedTelemetryEnabled(shouldEnable);
+        if (requestRefresh || enabledNow)
+        {
+            RequestTelemetryRefresh();
+        }
+        else if (signalIntervalChange)
+        {
+            SignalTelemetryWakeup();
+        }
+    }
+
+    private void RequestTelemetryRefresh()
+    {
         Interlocked.Exchange(ref _telemetryRefreshRequested, 1);
+        SignalTelemetryWakeup();
+    }
+
+    private void SignalTelemetryWakeup()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        try
+        {
+            if (_telemetryWakeup.CurrentCount == 0)
+            {
+                _telemetryWakeup.Release();
+            }
+        }
+        catch (SemaphoreFullException)
+        {
+        }
+        catch (ObjectDisposedException)
+        {
+        }
     }
 
     private void NotifyShellNoticeChanged()
@@ -2184,7 +2555,8 @@ public partial class MainViewModel : ObservableObject, IAsyncDisposable
         OnPropertyChanged(nameof(ShellNoticeMessage));
     }
 
-    partial void OnSelectedSectionChanged(AppSection value) => UpdateExtendedTelemetryState();
+    partial void OnSelectedSectionChanged(AppSection value) =>
+        UpdateExtendedTelemetryState(requestRefresh: _isWindowVisible && value == AppSection.Monitor);
 
     partial void OnIsBusyChanged(bool value)
     {
@@ -2212,7 +2584,15 @@ public partial class MainViewModel : ObservableObject, IAsyncDisposable
     partial void OnIsFanCurveValidChanged(bool value) =>
         OnPropertyChanged(nameof(CanApplyFanCurve));
 
-    partial void OnShowOsdChanged(bool value) => UpdateExtendedTelemetryState();
+    partial void OnShowOsdChanged(bool value)
+    {
+        if (value)
+        {
+            ApplySnapshot(_snapshot);
+        }
+
+        UpdateExtendedTelemetryState(requestRefresh: value, signalIntervalChange: !value);
+    }
 
     private void OnModeKeyPressed(object? sender, EventArgs e)
     {

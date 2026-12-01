@@ -17,8 +17,8 @@ public static class TelemetryPollingPolicy
         bool isWindowVisible,
         bool isMonitorSelected,
         bool showOsd,
-        bool customFanActive) =>
-        isWindowVisible && isMonitorSelected ||
-        showOsd ||
-        customFanActive;
+        bool customFanActive,
+        bool primaryGpuTemperatureAvailable = false) =>
+        (isWindowVisible && isMonitorSelected) ||
+        ((showOsd || customFanActive) && !primaryGpuTemperatureAvailable);
 }

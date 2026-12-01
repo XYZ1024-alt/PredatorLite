@@ -47,6 +47,7 @@ public sealed partial class MainWindow : Window, IDisposable
     private bool _allowClose;
     private bool _disposed;
     private bool _shellReadyReported;
+    private bool _windowChromeApplied;
     private readonly bool _startHidden;
     private int _shellRebuildGeneration;
 
@@ -123,6 +124,7 @@ public sealed partial class MainWindow : Window, IDisposable
             return;
         }
 
+        EnsureDeferredWindowChrome();
         _shell?.ResetCaptionButtonVisualStates();
         if (_appWindow.Presenter is OverlappedPresenter
             {
@@ -148,7 +150,6 @@ public sealed partial class MainWindow : Window, IDisposable
         _shell?.ResetCaptionButtonVisualStates();
         _viewModel.SetWindowVisible(false);
         this.Hide(enableEfficiencyMode: true);
-        TrayIconView.SetWindowVisible(false);
     }
 
     public void PrepareForExit() => Dispose();
@@ -241,6 +242,17 @@ public sealed partial class MainWindow : Window, IDisposable
         }
 
         PositionAtBottomRight(windowId, useInitialSize: true);
+    }
+
+    private void EnsureDeferredWindowChrome()
+    {
+        if (_windowChromeApplied)
+        {
+            return;
+        }
+
+        _windowChromeApplied = true;
+        ApplyDeferredWindowChrome();
     }
 
     private void ApplyDeferredWindowChrome()
@@ -589,7 +601,11 @@ public sealed partial class MainWindow : Window, IDisposable
         try
         {
             CreateTrayIcon();
-            ApplyDeferredWindowChrome();
+            if (_shell is not null)
+            {
+                EnsureDeferredWindowChrome();
+            }
+
             _predatorKeySource.Start();
             _trayReady.TrySetResult();
         }

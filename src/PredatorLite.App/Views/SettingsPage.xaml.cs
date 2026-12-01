@@ -7,6 +7,7 @@ namespace PredatorLite.App.Views;
 public sealed partial class SettingsPage : Page
 {
     private bool _loaded;
+    private bool _bindingsPaused;
     private bool _handlingRunAtStartup;
     private bool _savingPreferences;
     private bool _preferencesDirty;
@@ -15,14 +16,37 @@ public sealed partial class SettingsPage : Page
     {
         ViewModel = viewModel;
         InitializeComponent();
-        Loaded += (_, _) => _loaded = true;
+        Loaded += OnLoaded;
+        Unloaded += OnUnloaded;
     }
 
     public MainViewModel ViewModel { get; }
 
+    private void OnLoaded(object sender, RoutedEventArgs e)
+    {
+        if (_bindingsPaused)
+        {
+            _bindingsPaused = false;
+            Bindings.Update();
+        }
+
+        _loaded = true;
+        _ = ViewModel.EnsureServicesLoadedAsync();
+    }
+
+    private void OnUnloaded(object sender, RoutedEventArgs e)
+    {
+        _loaded = false;
+        Bindings.StopTracking();
+        _bindingsPaused = true;
+    }
+
     private async void RunAtStartup_Toggled(object sender, RoutedEventArgs e)
     {
-        if (!_loaded || _handlingRunAtStartup || sender is not ToggleSwitch toggle)
+        if (!_loaded ||
+            _handlingRunAtStartup ||
+            sender is not ToggleSwitch toggle ||
+            toggle.IsOn == ViewModel.RunAtStartup)
         {
             return;
         }

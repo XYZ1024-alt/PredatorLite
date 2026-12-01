@@ -5,6 +5,14 @@
   xmlns:controls="using:CommunityToolkit.WinUI.Controls"
   xmlns:models="using:PredatorLite.Core.Models"
   Background="Transparent">
+  <Page.Resources>
+    <ResourceDictionary>
+      <ResourceDictionary.MergedDictionaries>
+        <ResourceDictionary Source="ms-appx:///Resources/SettingsStyles.xaml" />
+      </ResourceDictionary.MergedDictionaries>
+    </ResourceDictionary>
+  </Page.Resources>
+
   <ScrollViewer
     AutomationProperties.AutomationId="Settings.Scroll"
     HorizontalScrollBarVisibility="Disabled"

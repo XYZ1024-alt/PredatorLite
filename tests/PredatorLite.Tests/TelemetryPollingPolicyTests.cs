@@ -62,4 +62,59 @@ public sealed class TelemetryPollingPolicyTests
 
         Assert.True(enabled);
     }
+
+    [Fact]
+    public void VisibleMonitorPageRequiresExtendedTelemetryEvenWithPrimaryGpuTemperature()
+    {
+        bool enabled = TelemetryPollingPolicy.ShouldEnableExtendedTelemetry(
+            isWindowVisible: true,
+            isMonitorSelected: true,
+            showOsd: false,
+            customFanActive: false,
+            primaryGpuTemperatureAvailable: true);
+
+        Assert.True(enabled);
+    }
+
+    [Theory]
+    [InlineData(false, false, true, false)]
+    [InlineData(false, false, false, true)]
+    [InlineData(false, true, true, true)]
+    [InlineData(true, false, true, true)]
+    public void OsdAndCustomFanSkipExtendedTelemetryWhenPrimaryGpuTemperatureIsAvailable(
+        bool isWindowVisible,
+        bool isMonitorSelected,
+        bool showOsd,
+        bool customFanActive)
+    {
+        bool enabled = TelemetryPollingPolicy.ShouldEnableExtendedTelemetry(
+            isWindowVisible,
+            isMonitorSelected,
+            showOsd,
+            customFanActive,
+            primaryGpuTemperatureAvailable: true);
+
+        Assert.False(enabled);
+    }
+
+    [Theory]
+    [InlineData(false, false, true, false)]
+    [InlineData(false, false, false, true)]
+    [InlineData(true, false, true, false)]
+    [InlineData(true, false, false, true)]
+    public void OsdAndCustomFanFallBackToExtendedTelemetryWhenPrimaryGpuTemperatureIsMissing(
+        bool isWindowVisible,
+        bool isMonitorSelected,
+        bool showOsd,
+        bool customFanActive)
+    {
+        bool enabled = TelemetryPollingPolicy.ShouldEnableExtendedTelemetry(
+            isWindowVisible,
+            isMonitorSelected,
+            showOsd,
+            customFanActive,
+            primaryGpuTemperatureAvailable: false);
+
+        Assert.True(enabled);
+    }
 }

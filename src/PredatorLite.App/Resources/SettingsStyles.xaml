@@ -1,0 +1,22 @@
+<ResourceDictionary
+  xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+  xmlns:controls="using:CommunityToolkit.WinUI.Controls">
+
+  <!-- CommunityToolkit SettingsCard / SettingsExpander visual alignment -->
+  <Style x:Key="AppSettingsCardStyle" TargetType="controls:SettingsCard">
+    <Setter Property="MinHeight" Value="52" />
+    <Setter Property="Padding" Value="14,10" />
+    <Setter Property="Background" Value="{ThemeResource AppCardBackgroundBrush}" />
+    <Setter Property="BorderBrush" Value="{ThemeResource AppCardBorderBrush}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="{StaticResource AppControlCornerRadius}" />
+  </Style>
+
+  <Style x:Key="AppSettingsExpanderStyle" TargetType="controls:SettingsExpander">
+    <Setter Property="Background" Value="{ThemeResource AppCardBackgroundBrush}" />
+    <Setter Property="BorderBrush" Value="{ThemeResource AppCardBorderBrush}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="{StaticResource AppControlCornerRadius}" />
+  </Style>
+</ResourceDictionary>

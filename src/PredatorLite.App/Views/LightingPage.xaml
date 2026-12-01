@@ -7,38 +7,44 @@
   xmlns:views="using:PredatorLite.App.Views"
   Background="Transparent">
   <Page.Resources>
-    <DataTemplate x:Key="KeyboardKeycapZoneTemplate">
-      <Grid
-        Margin="6"
-        ColumnSpacing="4"
-        IsHitTestVisible="False"
-        RowSpacing="4">
-        <Grid.RowDefinitions>
-          <RowDefinition Height="*" />
-          <RowDefinition Height="*" />
-          <RowDefinition Height="*" />
-        </Grid.RowDefinitions>
-        <Grid.ColumnDefinitions>
-          <ColumnDefinition Width="*" />
-          <ColumnDefinition Width="*" />
-          <ColumnDefinition Width="*" />
-          <ColumnDefinition Width="1.25*" />
-        </Grid.ColumnDefinitions>
+    <ResourceDictionary>
+      <ResourceDictionary.MergedDictionaries>
+        <ResourceDictionary Source="ms-appx:///Resources/SettingsStyles.xaml" />
+      </ResourceDictionary.MergedDictionaries>
 
-        <Border Style="{StaticResource KeyboardKeycapStyle}" />
-        <Border Grid.Column="1" Style="{StaticResource KeyboardKeycapStyle}" />
-        <Border Grid.Column="2" Style="{StaticResource KeyboardKeycapStyle}" />
-        <Border Grid.Column="3" Style="{StaticResource KeyboardKeycapStyle}" />
-        <Border Grid.Row="1" Style="{StaticResource KeyboardKeycapStyle}" />
-        <Border Grid.Row="1" Grid.Column="1" Style="{StaticResource KeyboardKeycapStyle}" />
-        <Border Grid.Row="1" Grid.Column="2" Style="{StaticResource KeyboardKeycapStyle}" />
-        <Border Grid.Row="1" Grid.Column="3" Style="{StaticResource KeyboardKeycapStyle}" />
-        <Border Grid.Row="2" Style="{StaticResource KeyboardKeycapStyle}" />
-        <Border Grid.Row="2" Grid.Column="1" Style="{StaticResource KeyboardKeycapStyle}" />
-        <Border Grid.Row="2" Grid.Column="2" Style="{StaticResource KeyboardKeycapStyle}" />
-        <Border Grid.Row="2" Grid.Column="3" Style="{StaticResource KeyboardKeycapStyle}" />
-      </Grid>
-    </DataTemplate>
+      <DataTemplate x:Key="KeyboardKeycapZoneTemplate">
+        <Grid
+          Margin="6"
+          ColumnSpacing="4"
+          IsHitTestVisible="False"
+          RowSpacing="4">
+          <Grid.RowDefinitions>
+            <RowDefinition Height="*" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="*" />
+          </Grid.RowDefinitions>
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="*" />
+            <ColumnDefinition Width="*" />
+            <ColumnDefinition Width="*" />
+            <ColumnDefinition Width="1.25*" />
+          </Grid.ColumnDefinitions>
+
+          <Border Style="{StaticResource KeyboardKeycapStyle}" />
+          <Border Grid.Column="1" Style="{StaticResource KeyboardKeycapStyle}" />
+          <Border Grid.Column="2" Style="{StaticResource KeyboardKeycapStyle}" />
+          <Border Grid.Column="3" Style="{StaticResource KeyboardKeycapStyle}" />
+          <Border Grid.Row="1" Style="{StaticResource KeyboardKeycapStyle}" />
+          <Border Grid.Row="1" Grid.Column="1" Style="{StaticResource KeyboardKeycapStyle}" />
+          <Border Grid.Row="1" Grid.Column="2" Style="{StaticResource KeyboardKeycapStyle}" />
+          <Border Grid.Row="1" Grid.Column="3" Style="{StaticResource KeyboardKeycapStyle}" />
+          <Border Grid.Row="2" Style="{StaticResource KeyboardKeycapStyle}" />
+          <Border Grid.Row="2" Grid.Column="1" Style="{StaticResource KeyboardKeycapStyle}" />
+          <Border Grid.Row="2" Grid.Column="2" Style="{StaticResource KeyboardKeycapStyle}" />
+          <Border Grid.Row="2" Grid.Column="3" Style="{StaticResource KeyboardKeycapStyle}" />
+        </Grid>
+      </DataTemplate>
+    </ResourceDictionary>
   </Page.Resources>
 
   <ScrollViewer

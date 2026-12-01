@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
@@ -7,11 +6,14 @@ using PredatorLite.App.Services;
 
 namespace PredatorLite.App;
 
-internal static class Program
+internal static partial class Program
 {
     private const string InstanceKey = "PredatorLite.PrimaryInstance";
     private const string MeasurementInstanceKeyPrefix = "--startup-instance-key=";
     private const uint Infinite = 0xFFFFFFFF;
+    private const uint Th32csSnapProcess = 0x00000002;
+    private const int ErrorNoMoreFiles = 18;
+    private static readonly IntPtr InvalidHandleValue = new(-1);
 
     private static readonly object ActivationSync = new();
     private static App? _app;
@@ -19,6 +21,8 @@ internal static class Program
     private static bool _activationPending;
 
     internal static bool IsStartupTaskActivation { get; private set; }
+
+    internal static bool IsIsolatedStartupMeasurementActive { get; private set; }
 
     [STAThread]
     private static int Main(string[] args)
@@ -29,12 +33,14 @@ internal static class Program
             WinRT.ComWrappersSupport.InitializeComWrappers();
             AppActivationArguments activation = AppInstance.GetCurrent().GetActivatedEventArgs();
             IsStartupTaskActivation = activation.Kind == ExtendedActivationKind.StartupTask;
-            if (RedirectToPrimaryInstance(GetInstanceKey(args), activation))
+            bool isolatedMeasurement = IsIsolatedStartupMeasurement(args);
+            IsIsolatedStartupMeasurementActive = isolatedMeasurement;
+            if (RedirectToPrimaryInstance(GetInstanceKey(args, isolatedMeasurement), activation))
             {
                 return 0;
             }
 
-            if (HasConflictingDistributionProcess())
+            if (!isolatedMeasurement && HasConflictingDistributionProcess())
             {
                 NativeMethods.ShowError(
                     IntPtr.Zero,
@@ -89,24 +95,45 @@ internal static class Program
         return true;
     }
 
-    private static string GetInstanceKey(string[] arguments)
+    private static bool IsIsolatedStartupMeasurement(string[] arguments)
     {
-        bool trayOnly = arguments.Any(argument =>
-            string.Equals(argument, "--startup-tray-only", StringComparison.OrdinalIgnoreCase));
-        bool hasMeasurementPipe = arguments.Any(argument =>
-            argument.StartsWith("--startup-pipe=", StringComparison.OrdinalIgnoreCase));
+        bool trayOnly = false;
+        bool hasMeasurementPipe = false;
+        foreach (string argument in arguments)
+        {
+            if (string.Equals(argument, "--startup-tray-only", StringComparison.OrdinalIgnoreCase))
+            {
+                trayOnly = true;
+            }
+            else if (argument.StartsWith("--startup-pipe=", StringComparison.OrdinalIgnoreCase))
+            {
+                hasMeasurementPipe = true;
+            }
+
+            if (trayOnly && hasMeasurementPipe)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static string GetInstanceKey(string[] arguments, bool isolatedMeasurement)
+    {
+        if (!isolatedMeasurement)
+        {
+            return InstanceKey;
+        }
+
         string? requestedKey = arguments
             .FirstOrDefault(argument => argument.StartsWith(
                 MeasurementInstanceKeyPrefix,
                 StringComparison.OrdinalIgnoreCase))?
             [MeasurementInstanceKeyPrefix.Length..];
-        return trayOnly &&
-            hasMeasurementPipe &&
-            Guid.TryParse(requestedKey, out Guid measurementKey)
-                ? $"{InstanceKey}.StartupMeasurement.{measurementKey:N}"
-                : trayOnly && hasMeasurementPipe
-                    ? $"{InstanceKey}.StartupMeasurement.{Environment.ProcessId}"
-                    : InstanceKey;
+        return Guid.TryParse(requestedKey, out Guid measurementKey)
+            ? $"{InstanceKey}.StartupMeasurement.{measurementKey:N}"
+            : $"{InstanceKey}.StartupMeasurement.{Environment.ProcessId}";
     }
 
     private static void RedirectActivation(
@@ -175,45 +202,79 @@ internal static class Program
         app.ShowForRedirectedActivation();
     }
 
-    private static bool HasConflictingDistributionProcess()
+    private static unsafe bool HasConflictingDistributionProcess()
     {
-        Process[] processes;
-        try
-        {
-            processes = Process.GetProcessesByName("PredatorLite");
-        }
-        catch
+        IntPtr snapshot = CreateToolhelp32Snapshot(Th32csSnapProcess, 0);
+        if (snapshot == IntPtr.Zero || snapshot == InvalidHandleValue)
         {
             return true;
         }
 
         try
         {
-            foreach (Process process in processes)
+            uint currentProcessId = (uint)Environment.ProcessId;
+            ProcessEntry32W entry = default;
+            entry.Size = (uint)sizeof(ProcessEntry32W);
+            if (!Process32First(snapshot, ref entry))
             {
-                try
+                return true;
+            }
+
+            do
+            {
+                ReadOnlySpan<char> exeFile = new(entry.ExeFile, 260);
+                int nullIndex = exeFile.IndexOf('\0');
+                if (nullIndex >= 0)
                 {
-                    if (process.Id != Environment.ProcessId)
-                    {
-                        return true;
-                    }
+                    exeFile = exeFile[..nullIndex];
                 }
-                catch
+
+                if ((exeFile.Equals("PredatorLite.exe", StringComparison.OrdinalIgnoreCase) ||
+                        exeFile.Equals("PredatorLite", StringComparison.OrdinalIgnoreCase)) &&
+                    entry.ProcessId != currentProcessId)
                 {
                     return true;
                 }
             }
+            while (Process32Next(snapshot, ref entry));
 
-            return false;
+            return Marshal.GetLastPInvokeError() != ErrorNoMoreFiles;
         }
         finally
         {
-            foreach (Process process in processes)
-            {
-                process.Dispose();
-            }
+            _ = CloseHandle(snapshot);
         }
     }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private unsafe struct ProcessEntry32W
+    {
+        public uint Size;
+        public uint Usage;
+        public uint ProcessId;
+        public UIntPtr DefaultHeapId;
+        public uint ModuleId;
+        public uint Threads;
+        public uint ParentProcessId;
+        public int PriorityClassBase;
+        public uint Flags;
+        public fixed ushort ExeFile[260];
+    }
+
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    private static partial IntPtr CreateToolhelp32Snapshot(uint flags, uint processId);
+
+    [LibraryImport("kernel32.dll", EntryPoint = "Process32FirstW", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static unsafe partial bool Process32First(IntPtr snapshot, ref ProcessEntry32W entry);
+
+    [LibraryImport("kernel32.dll", EntryPoint = "Process32NextW", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static unsafe partial bool Process32Next(IntPtr snapshot, ref ProcessEntry32W entry);
+
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool CloseHandle(IntPtr handle);
 
     [DllImport("ole32.dll")]
     private static extern int CoWaitForMultipleObjects(

@@ -8,6 +8,7 @@ namespace PredatorLite.App.Views;
 public sealed partial class HomePage : Page
 {
     private bool _loaded;
+    private bool _bindingsPaused;
     private bool _handlingChargeLimit;
 
     public HomePage(MainViewModel viewModel)
@@ -15,6 +16,8 @@ public sealed partial class HomePage : Page
         ViewModel = viewModel;
         InitializeComponent();
         Loaded += OnLoaded;
+        Unloaded += OnUnloaded;
+        ActualThemeChanged += OnActualThemeChanged;
     }
 
     public MainViewModel ViewModel { get; }
@@ -30,7 +33,31 @@ public sealed partial class HomePage : Page
 
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
-        Loaded -= OnLoaded;
+        if (_bindingsPaused)
+        {
+            _bindingsPaused = false;
+            Bindings.Update();
+        }
+
+        _loaded = true;
+    }
+
+    private void OnUnloaded(object sender, RoutedEventArgs e)
+    {
+        _loaded = false;
+        Bindings.StopTracking();
+        _bindingsPaused = true;
+    }
+
+    private void OnActualThemeChanged(FrameworkElement sender, object args)
+    {
+        if (!_loaded)
+        {
+            return;
+        }
+
+        _loaded = false;
+        Bindings.Update();
         _loaded = true;
     }
 

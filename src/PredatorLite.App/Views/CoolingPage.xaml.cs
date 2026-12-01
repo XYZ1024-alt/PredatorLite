@@ -23,7 +23,18 @@ public sealed partial class CoolingPage : Page
     private static readonly int[] TemperatureGridTicks = [20, 35, 50, 65, 80, 95];
 
     private readonly List<FanCurvePointViewModel> _subscribedPoints = [];
+    private readonly List<FanCurvePoint> _cachedCurveModelPoints = [];
     private bool _isSubscribed;
+    private bool _bindingsPaused;
+    private bool _chartBuilt;
+    private double _plotLeft;
+    private double _plotTop;
+    private double _plotBottom;
+    private double _plotWidth;
+    private double _plotHeight;
+    private Line? _liveLine;
+    private Ellipse? _liveHalo;
+    private Ellipse? _liveDot;
 
     public CoolingPage(MainViewModel viewModel)
     {
@@ -56,24 +67,55 @@ public sealed partial class CoolingPage : Page
 
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
+        if (_bindingsPaused)
+        {
+            _bindingsPaused = false;
+            Bindings.Update();
+        }
+
         SubscribeToCurveUpdates();
-        RenderCurveChart();
+        RebuildCurveChart();
     }
 
-    private void OnUnloaded(object sender, RoutedEventArgs e) => UnsubscribeFromCurveUpdates();
+    private void OnUnloaded(object sender, RoutedEventArgs e)
+    {
+        UnsubscribeFromCurveUpdates();
+        Bindings.StopTracking();
+        _bindingsPaused = true;
+    }
 
-    private void OnActualThemeChanged(FrameworkElement sender, object args) => RenderCurveChart();
+    private void OnActualThemeChanged(FrameworkElement sender, object args)
+    {
+        if (!_isSubscribed)
+        {
+            return;
+        }
+
+        Bindings.Update();
+        RebuildCurveChart();
+    }
 
     private void CurveSelector_SelectionChanged(SelectorBar sender, SelectorBarSelectionChangedEventArgs args)
     {
-        ViewModel.SelectedFanCurveChannel =
+        FanCurveChannel selectedChannel =
             ReferenceEquals(sender.SelectedItem, GpuCurveSelector)
                 ? FanCurveChannel.Gpu
                 : FanCurveChannel.Cpu;
-        RenderCurveChart();
+        if (ViewModel.SelectedFanCurveChannel != selectedChannel)
+        {
+            ViewModel.SelectedFanCurveChannel = selectedChannel;
+            if (!_isSubscribed)
+            {
+                RebuildCurveChart();
+            }
+        }
+        else
+        {
+            RebuildCurveChart();
+        }
     }
 
-    private void CurveChartCanvas_SizeChanged(object sender, SizeChangedEventArgs e) => RenderCurveChart();
+    private void CurveChartCanvas_SizeChanged(object sender, SizeChangedEventArgs e) => RebuildCurveChart();
 
     private void SubscribeToCurveUpdates()
     {
@@ -132,35 +174,67 @@ public sealed partial class CoolingPage : Page
     private void OnCurveCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
     {
         RebindPointSubscriptions();
-        RenderCurveChart();
+        RebuildCurveChart();
     }
 
     private void OnCurvePointPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
+        if (sender is FanCurvePointViewModel point && point.Channel != ViewModel.SelectedFanCurveChannel)
+        {
+            return;
+        }
+
         if (e.PropertyName is nameof(FanCurvePointViewModel.TemperatureC) or
             nameof(FanCurvePointViewModel.SpeedPercent) or
             nameof(FanCurvePointViewModel.HasValidationIssue))
         {
-            RenderCurveChart();
+            RebuildCurveChart();
         }
     }
 
     private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (e.PropertyName is nameof(MainViewModel.SelectedFanCurveChannel) or
-            nameof(MainViewModel.CpuTemperatureValue) or
-            nameof(MainViewModel.GpuTemperatureValue) or
             nameof(MainViewModel.IsFanCurveValid))
         {
-            RenderCurveChart();
+            RebuildCurveChart();
+            return;
+        }
+
+        if ((e.PropertyName == nameof(MainViewModel.CpuTemperatureValue) &&
+                ViewModel.SelectedFanCurveChannel == FanCurveChannel.Cpu) ||
+            (e.PropertyName == nameof(MainViewModel.GpuTemperatureValue) &&
+                ViewModel.SelectedFanCurveChannel == FanCurveChannel.Gpu))
+        {
+            UpdateLiveMarker();
         }
     }
 
-    private void RenderCurveChart()
+    private double MapX(double temperatureC)
+    {
+        double clamped = Math.Clamp(temperatureC, MinChartTemperature, MaxChartTemperature);
+        double ratio = (clamped - MinChartTemperature) / (MaxChartTemperature - MinChartTemperature);
+        return _plotLeft + (ratio * _plotWidth);
+    }
+
+    private double MapY(double speedPercent)
+    {
+        double clamped = Math.Clamp(speedPercent, MinChartSpeed, MaxChartSpeed);
+        double ratio = (clamped - MinChartSpeed) / (MaxChartSpeed - MinChartSpeed);
+        return _plotBottom - (ratio * _plotHeight);
+    }
+
+    private void RebuildCurveChart()
     {
         double width = CurveChartCanvas.ActualWidth;
         double height = CurveChartCanvas.ActualHeight;
         CurveChartCanvas.Children.Clear();
+        _chartBuilt = false;
+        _liveLine = null;
+        _liveHalo = null;
+        _liveDot = null;
+        _cachedCurveModelPoints.Clear();
+
         if (width < 80d || height < 60d)
         {
             return;
@@ -199,19 +273,11 @@ public sealed partial class CoolingPage : Page
             return;
         }
 
-        double MapX(double temperatureC)
-        {
-            double clamped = Math.Clamp(temperatureC, MinChartTemperature, MaxChartTemperature);
-            double ratio = (clamped - MinChartTemperature) / (MaxChartTemperature - MinChartTemperature);
-            return plotLeft + (ratio * plotWidth);
-        }
-
-        double MapY(double speedPercent)
-        {
-            double clamped = Math.Clamp(speedPercent, MinChartSpeed, MaxChartSpeed);
-            double ratio = (clamped - MinChartSpeed) / (MaxChartSpeed - MinChartSpeed);
-            return plotBottom - (ratio * plotHeight);
-        }
+        _plotLeft = plotLeft;
+        _plotTop = plotTop;
+        _plotBottom = plotBottom;
+        _plotWidth = plotWidth;
+        _plotHeight = plotHeight;
 
         // Horizontal speed grid lines & Y-axis labels
         foreach (int speedTick in SpeedGridTicks)
@@ -331,49 +397,41 @@ public sealed partial class CoolingPage : Page
             StrokeEndLineCap = PenLineCap.Round
         });
 
-        // Live current temperature vertical marker & evaluated target point
-        double liveTemperature = ViewModel.SelectedFanCurveChannel == FanCurveChannel.Gpu
-            ? ViewModel.GpuTemperatureValue
-            : ViewModel.CpuTemperatureValue;
-        if (liveTemperature >= MinChartTemperature)
+        foreach (FanCurvePointViewModel point in activePoints)
         {
-            double liveX = MapX(liveTemperature);
-            Line liveLine = new()
-            {
-                X1 = liveX,
-                X2 = liveX,
-                Y1 = plotTop,
-                Y2 = plotBottom,
-                Stroke = liveBrush,
-                StrokeThickness = 1.5d,
-                StrokeDashArray = [3d, 3d]
-            };
-            CurveChartCanvas.Children.Add(liveLine);
-
-            List<FanCurvePoint> modelPoints = activePoints.Select(point => point.ToModel()).ToList();
-            int evaluatedSpeed = FanCurveEngine.Evaluate(modelPoints, liveTemperature, (int)MinChartSpeed);
-            double liveY = MapY(evaluatedSpeed);
-            Ellipse liveHalo = new()
-            {
-                Width = 14d,
-                Height = 14d,
-                Fill = liveBrush,
-                Opacity = 0.24d
-            };
-            Canvas.SetLeft(liveHalo, liveX - 7d);
-            Canvas.SetTop(liveHalo, liveY - 7d);
-            CurveChartCanvas.Children.Add(liveHalo);
-
-            Ellipse liveDot = new()
-            {
-                Width = 7d,
-                Height = 7d,
-                Fill = liveBrush
-            };
-            Canvas.SetLeft(liveDot, liveX - 3.5d);
-            Canvas.SetTop(liveDot, liveY - 3.5d);
-            CurveChartCanvas.Children.Add(liveDot);
+            _cachedCurveModelPoints.Add(point.ToModel());
         }
+
+        // Persistent live current temperature vertical marker & evaluated target point
+        _liveLine = new Line
+        {
+            Y1 = plotTop,
+            Y2 = plotBottom,
+            Stroke = liveBrush,
+            StrokeThickness = 1.5d,
+            StrokeDashArray = [3d, 3d],
+            Visibility = Visibility.Collapsed
+        };
+        CurveChartCanvas.Children.Add(_liveLine);
+
+        _liveHalo = new Ellipse
+        {
+            Width = 14d,
+            Height = 14d,
+            Fill = liveBrush,
+            Opacity = 0.24d,
+            Visibility = Visibility.Collapsed
+        };
+        CurveChartCanvas.Children.Add(_liveHalo);
+
+        _liveDot = new Ellipse
+        {
+            Width = 7d,
+            Height = 7d,
+            Fill = liveBrush,
+            Visibility = Visibility.Collapsed
+        };
+        CurveChartCanvas.Children.Add(_liveDot);
 
         // Control point nodes (highlight invalid points and locked 95 C / 100% safety endpoint)
         foreach (FanCurvePointViewModel point in activePoints)
@@ -420,5 +478,52 @@ public sealed partial class CoolingPage : Page
                 CurveChartCanvas.Children.Add(node);
             }
         }
+
+        _chartBuilt = true;
+        UpdateLiveMarker();
+    }
+
+    private void UpdateLiveMarker()
+    {
+        if (!_chartBuilt ||
+            _liveLine is null ||
+            _liveHalo is null ||
+            _liveDot is null ||
+            _cachedCurveModelPoints.Count < 2)
+        {
+            return;
+        }
+
+        double liveTemperature = ViewModel.SelectedFanCurveChannel == FanCurveChannel.Gpu
+            ? ViewModel.GpuTemperatureValue
+            : ViewModel.CpuTemperatureValue;
+        if (liveTemperature < MinChartTemperature)
+        {
+            _liveLine.Visibility = Visibility.Collapsed;
+            _liveHalo.Visibility = Visibility.Collapsed;
+            _liveDot.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        double liveX = MapX(liveTemperature);
+        int evaluatedSpeed = FanCurveEngine.Evaluate(
+            _cachedCurveModelPoints,
+            liveTemperature,
+            (int)MinChartSpeed);
+        double liveY = MapY(evaluatedSpeed);
+
+        _liveLine.X1 = liveX;
+        _liveLine.X2 = liveX;
+        _liveLine.Y1 = _plotTop;
+        _liveLine.Y2 = _plotBottom;
+        _liveLine.Visibility = Visibility.Visible;
+
+        Canvas.SetLeft(_liveHalo, liveX - 7d);
+        Canvas.SetTop(_liveHalo, liveY - 7d);
+        _liveHalo.Visibility = Visibility.Visible;
+
+        Canvas.SetLeft(_liveDot, liveX - 3.5d);
+        Canvas.SetTop(_liveDot, liveY - 3.5d);
+        _liveDot.Visibility = Visibility.Visible;
     }
 }

@@ -83,11 +83,8 @@ public sealed partial class ShellNoticeSeverityConverter : IValueConverter
 
 public sealed partial class MetricNumberPartConverter : IValueConverter
 {
-    public object Convert(object? value, Type targetType, object? parameter, string language)
-    {
-        (string numberPart, _) = MetricTextParser.SplitValueAndUnit(value?.ToString());
-        return numberPart;
-    }
+    public object Convert(object? value, Type targetType, object? parameter, string language) =>
+        MetricTextParser.GetNumberPart(value?.ToString());
 
     public object ConvertBack(object? value, Type targetType, object? parameter, string language) =>
         DependencyProperty.UnsetValue;
@@ -95,11 +92,8 @@ public sealed partial class MetricNumberPartConverter : IValueConverter
 
 public sealed partial class MetricUnitPartConverter : IValueConverter
 {
-    public object Convert(object? value, Type targetType, object? parameter, string language)
-    {
-        (_, string unitPart) = MetricTextParser.SplitValueAndUnit(value?.ToString());
-        return unitPart;
-    }
+    public object Convert(object? value, Type targetType, object? parameter, string language) =>
+        MetricTextParser.GetUnitPart(value?.ToString());
 
     public object ConvertBack(object? value, Type targetType, object? parameter, string language) =>
         DependencyProperty.UnsetValue;
@@ -202,6 +196,17 @@ public sealed partial class TemperatureToBandBrushConverter : IValueConverter
 {
     private const double WarmThresholdC = 65d;
     private const double HotThresholdC = 80d;
+    private static readonly Color DarkHotFallback = Color.FromArgb(255, 248, 113, 113);
+    private static readonly Color LightHotFallback = Color.FromArgb(255, 220, 38, 38);
+    private static readonly Color DarkWarmFallback = Color.FromArgb(255, 251, 191, 36);
+    private static readonly Color LightWarmFallback = Color.FromArgb(255, 217, 119, 6);
+    private static readonly Color DarkCoolFallback = Color.FromArgb(255, 56, 189, 248);
+    private static readonly Color LightCoolFallback = Color.FromArgb(255, 2, 132, 199);
+
+    private ApplicationTheme? _cachedTheme;
+    private Brush? _coolBrush;
+    private Brush? _warmBrush;
+    private Brush? _hotBrush;
 
     public object Convert(object? value, Type targetType, object? parameter, string language)
     {
@@ -219,99 +224,116 @@ public sealed partial class TemperatureToBandBrushConverter : IValueConverter
             temperature = parsedTemp;
         }
 
+        if (Application.Current is not Application app)
+        {
+            return new SolidColorBrush(
+                temperature >= HotThresholdC
+                    ? DarkHotFallback
+                    : temperature >= WarmThresholdC
+                        ? DarkWarmFallback
+                        : DarkCoolFallback);
+        }
+
+        ApplicationTheme theme = app.RequestedTheme;
+        if (_cachedTheme != theme)
+        {
+            _cachedTheme = theme;
+            _coolBrush = null;
+            _warmBrush = null;
+            _hotBrush = null;
+        }
+
         if (temperature >= HotThresholdC)
         {
-            return ResolveThemeBrush(
+            return _hotBrush ??= ResolveThemeBrush(
+                app,
+                theme,
                 "ThermalHotBrush",
-                Color.FromArgb(255, 248, 113, 113),
-                Color.FromArgb(255, 220, 38, 38));
+                DarkHotFallback,
+                LightHotFallback);
         }
 
         if (temperature >= WarmThresholdC)
         {
-            return ResolveThemeBrush(
+            return _warmBrush ??= ResolveThemeBrush(
+                app,
+                theme,
                 "ThermalWarmBrush",
-                Color.FromArgb(255, 251, 191, 36),
-                Color.FromArgb(255, 217, 119, 6));
+                DarkWarmFallback,
+                LightWarmFallback);
         }
 
-        return ResolveThemeBrush(
+        return _coolBrush ??= ResolveThemeBrush(
+            app,
+            theme,
             "ThermalCoolBrush",
-            Color.FromArgb(255, 56, 189, 248),
-            Color.FromArgb(255, 2, 132, 199));
+            DarkCoolFallback,
+            LightCoolFallback);
     }
 
     public object ConvertBack(object? value, Type targetType, object? parameter, string language) =>
         DependencyProperty.UnsetValue;
 
-    private static Brush ResolveThemeBrush(string key, Color darkFallback, Color lightFallback)
+    private static Brush ResolveThemeBrush(
+        Application app,
+        ApplicationTheme theme,
+        string key,
+        Color darkFallback,
+        Color lightFallback)
     {
-        if (Application.Current is Application app)
+        if (app.Resources.TryGetValue(key, out object? resource) && resource is Brush brush)
         {
-            if (app.Resources.TryGetValue(key, out object? resource) && resource is Brush brush)
-            {
-                return brush;
-            }
-
-            string themeKey = app.RequestedTheme == ApplicationTheme.Light ? "Light" : "Dark";
-            foreach (ResourceDictionary dictionary in app.Resources.MergedDictionaries)
-            {
-                if (dictionary.ThemeDictionaries.TryGetValue(themeKey, out object? themeObject) &&
-                    themeObject is ResourceDictionary themeDictionary &&
-                    themeDictionary.TryGetValue(key, out object? themeResource) &&
-                    themeResource is Brush themeBrush)
-                {
-                    return themeBrush;
-                }
-            }
-
-            return new SolidColorBrush(app.RequestedTheme == ApplicationTheme.Light ? lightFallback : darkFallback);
+            return brush;
         }
 
-        return new SolidColorBrush(darkFallback);
+        string themeKey = theme == ApplicationTheme.Light ? "Light" : "Dark";
+        foreach (ResourceDictionary dictionary in app.Resources.MergedDictionaries)
+        {
+            if (dictionary.ThemeDictionaries.TryGetValue(themeKey, out object? themeObject) &&
+                themeObject is ResourceDictionary themeDictionary &&
+                themeDictionary.TryGetValue(key, out object? themeResource) &&
+                themeResource is Brush themeBrush)
+            {
+                return themeBrush;
+            }
+        }
+
+        return new SolidColorBrush(theme == ApplicationTheme.Light ? lightFallback : darkFallback);
     }
 }
 
 internal static class MetricTextParser
 {
+    public static string GetNumberPart(string? raw)
+    {
+        if (!TrySplitSpan(raw, out ReadOnlySpan<char> numberSpan, out _))
+        {
+            return "--";
+        }
+
+        return numberSpan.ToString();
+    }
+
+    public static string GetUnitPart(string? raw)
+    {
+        if (!TrySplitSpan(raw, out _, out ReadOnlySpan<char> unitSpan) || unitSpan.IsEmpty)
+        {
+            return string.Empty;
+        }
+
+        return InternCommonUnit(unitSpan);
+    }
+
     public static (string NumberPart, string UnitPart) SplitValueAndUnit(string? raw)
     {
-        if (string.IsNullOrWhiteSpace(raw))
+        if (!TrySplitSpan(raw, out ReadOnlySpan<char> numberSpan, out ReadOnlySpan<char> unitSpan))
         {
             return ("--", string.Empty);
         }
 
-        string trimmed = raw.Trim();
-        if (string.Equals(trimmed, "--", StringComparison.Ordinal))
-        {
-            return ("--", string.Empty);
-        }
-
-        int lastSpace = trimmed.LastIndexOf(' ');
-        if (lastSpace > 0 && lastSpace < trimmed.Length - 1)
-        {
-            string suffix = trimmed[(lastSpace + 1)..];
-            if (IsUnitToken(suffix))
-            {
-                string numberPart = trimmed[..lastSpace].TrimEnd();
-                if (!string.IsNullOrEmpty(numberPart))
-                {
-                    return (numberPart, suffix);
-                }
-            }
-        }
-
-        if (trimmed.EndsWith("°C", StringComparison.Ordinal) && trimmed.Length > 2)
-        {
-            return (trimmed[..^2].TrimEnd(), "°C");
-        }
-
-        if (trimmed.EndsWith('%') && trimmed.Length > 1)
-        {
-            return (trimmed[..^1].TrimEnd(), "%");
-        }
-
-        return (trimmed, string.Empty);
+        return (
+            numberSpan.ToString(),
+            unitSpan.IsEmpty ? string.Empty : InternCommonUnit(unitSpan));
     }
 
     public static bool TryParseLeadingNumber(string? raw, out double value)
@@ -356,9 +378,104 @@ internal static class MetricTextParser
         return false;
     }
 
-    private static bool IsUnitToken(string token)
+    private static bool TrySplitSpan(
+        string? raw,
+        out ReadOnlySpan<char> numberSpan,
+        out ReadOnlySpan<char> unitSpan)
     {
-        if (string.IsNullOrEmpty(token))
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            numberSpan = default;
+            unitSpan = default;
+            return false;
+        }
+
+        ReadOnlySpan<char> trimmed = raw.AsSpan().Trim();
+        if (trimmed.Equals("--", StringComparison.Ordinal))
+        {
+            numberSpan = default;
+            unitSpan = default;
+            return false;
+        }
+
+        int lastSpace = trimmed.LastIndexOf(' ');
+        if (lastSpace > 0 && lastSpace < trimmed.Length - 1)
+        {
+            ReadOnlySpan<char> suffix = trimmed[(lastSpace + 1)..];
+            if (IsUnitToken(suffix))
+            {
+                ReadOnlySpan<char> numberPart = trimmed[..lastSpace].TrimEnd();
+                if (!numberPart.IsEmpty)
+                {
+                    numberSpan = numberPart;
+                    unitSpan = suffix;
+                    return true;
+                }
+            }
+        }
+
+        if (trimmed.EndsWith("°C", StringComparison.Ordinal) && trimmed.Length > 2)
+        {
+            numberSpan = trimmed[..^2].TrimEnd();
+            unitSpan = "°C";
+            return true;
+        }
+
+        if (trimmed.EndsWith('%') && trimmed.Length > 1)
+        {
+            numberSpan = trimmed[..^1].TrimEnd();
+            unitSpan = "%";
+            return true;
+        }
+
+        numberSpan = trimmed;
+        unitSpan = default;
+        return true;
+    }
+
+    private static string InternCommonUnit(ReadOnlySpan<char> unit)
+    {
+        if (unit.Equals("°C", StringComparison.Ordinal))
+        {
+            return "°C";
+        }
+
+        if (unit.Equals("%", StringComparison.Ordinal))
+        {
+            return "%";
+        }
+
+        if (unit.Equals("RPM", StringComparison.Ordinal))
+        {
+            return "RPM";
+        }
+
+        if (unit.Equals("MHz", StringComparison.Ordinal))
+        {
+            return "MHz";
+        }
+
+        if (unit.Equals("W", StringComparison.Ordinal))
+        {
+            return "W";
+        }
+
+        if (unit.Equals("Hz", StringComparison.Ordinal))
+        {
+            return "Hz";
+        }
+
+        if (unit.Equals("GB", StringComparison.Ordinal))
+        {
+            return "GB";
+        }
+
+        return unit.ToString();
+    }
+
+    private static bool IsUnitToken(ReadOnlySpan<char> token)
+    {
+        if (token.IsEmpty)
         {
             return false;
         }

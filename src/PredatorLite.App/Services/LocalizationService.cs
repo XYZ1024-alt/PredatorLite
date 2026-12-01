@@ -1,11 +1,13 @@
 using System.Globalization;
-using System.Xml.Linq;
+using System.Xml;
 using Microsoft.UI.Xaml;
 
 namespace PredatorLite.App.Services;
 
 public sealed class LocalizationService
 {
+    private const string XamlNamespace = "http://schemas.microsoft.com/winfx/2006/xaml";
+
     private Dictionary<string, string> _strings = new();
     private int _resourcePosition = -1;
 
@@ -56,20 +58,40 @@ public sealed class LocalizationService
         using Stream stream = typeof(LocalizationService).Assembly
             .GetManifestResourceStream(resourcePath) ??
             throw new InvalidOperationException($"Localization resource not found: {resourcePath}");
-        XDocument document = XDocument.Load(stream, LoadOptions.None);
-        XNamespace xaml = "http://schemas.microsoft.com/winfx/2006/xaml";
-        return document
-            .Descendants()
-            .Where(element => element.Name.LocalName == "String")
-            .Select(element => new
+        XmlReaderSettings settings = new()
+        {
+            DtdProcessing = DtdProcessing.Prohibit,
+            IgnoreComments = true,
+            IgnoreProcessingInstructions = true,
+            IgnoreWhitespace = true
+        };
+        using XmlReader reader = XmlReader.Create(stream, settings);
+        Dictionary<string, string> strings = new(256, StringComparer.Ordinal);
+        if (!reader.Read())
+        {
+            return strings;
+        }
+
+        while (!reader.EOF)
+        {
+            if (reader.NodeType == XmlNodeType.Element &&
+                string.Equals(reader.LocalName, "String", StringComparison.Ordinal))
             {
-                Key = element.Attribute(xaml + "Key")?.Value,
-                Value = element.Value
-            })
-            .Where(item => !string.IsNullOrWhiteSpace(item.Key))
-            .ToDictionary(
-                item => item.Key!,
-                item => item.Value,
-                StringComparer.Ordinal);
+                string? key = reader.GetAttribute("Key", XamlNamespace);
+                if (!string.IsNullOrWhiteSpace(key))
+                {
+                    string value = reader.ReadElementContentAsString();
+                    strings.Add(key, value);
+                    continue;
+                }
+            }
+
+            if (!reader.Read())
+            {
+                break;
+            }
+        }
+
+        return strings;
     }
 }
