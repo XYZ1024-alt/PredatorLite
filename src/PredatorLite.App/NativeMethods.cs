@@ -5,15 +5,31 @@ namespace PredatorLite.App;
 
 internal static partial class NativeMethods
 {
+    internal const int GwlStyle = -16;
     internal const int GwlExStyle = -20;
+    internal const long WsCaption = 0x00C00000L;
+    internal const long WsThickFrame = 0x00040000L;
+    internal const long WsBorder = 0x00800000L;
+    internal const long WsDlgFrame = 0x00400000L;
+    internal const long WsSysMenu = 0x00080000L;
+    internal const long WsExDlgModalFrame = 0x00000001L;
     internal const long WsExTransparent = 0x00000020L;
     internal const long WsExToolWindow = 0x00000080L;
+    internal const long WsExWindowEdge = 0x00000100L;
+    internal const long WsExClientEdge = 0x00000200L;
+    internal const long WsExStaticEdge = 0x00020000L;
     internal const long WsExNoActivate = 0x08000000L;
+    internal const uint SwpNoSize = 0x0001;
+    internal const uint SwpNoMove = 0x0002;
+    internal const uint SwpNoZOrder = 0x0004;
+    internal const uint SwpNoActivate = 0x0010;
+    internal const uint SwpFrameChanged = 0x0020;
     internal const int SwHide = 0;
     internal const int SwShowNoActivate = 4;
     internal const uint WmQueryEndSession = 0x0011;
     internal const uint WmEndSession = 0x0016;
     internal const uint WmGetMinMaxInfo = 0x0024;
+    internal const uint WmNcCalcSize = 0x0083;
     internal const uint WmPowerBroadcast = 0x0218;
     internal const int PbtApmResumeAutomatic = 0x0012;
     internal const uint DeviceNotifyWindowHandle = 0x00000000;
@@ -73,6 +89,17 @@ internal static partial class NativeMethods
 
     [LibraryImport("user32.dll", EntryPoint = "SetWindowLongPtrW")]
     internal static partial IntPtr SetWindowLongPtr(IntPtr window, int index, IntPtr value);
+
+    [LibraryImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static partial bool SetWindowPos(
+        IntPtr window,
+        IntPtr insertAfter,
+        int x,
+        int y,
+        int width,
+        int height,
+        uint flags);
 
     [LibraryImport("dwmapi.dll")]
     internal static partial int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
