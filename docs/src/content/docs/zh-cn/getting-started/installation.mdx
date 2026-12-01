@@ -1,11 +1,11 @@
 ---
 title: 下载与安装
-description: 获取 PredatorLite v1.3.0 的 GitHub Releases（Inno Setup 安装程序与 ReadyToRun 便携 ZIP）或 Microsoft Store MSIX 版本，确认 Windows 11 24H2 与运行库要求。
+description: 获取 PredatorLite v1.3.1 的 GitHub Releases（Inno Setup 安装程序与 ReadyToRun 便携 ZIP）或 Microsoft Store MSIX 版本，确认 Windows 11 24H2 与运行库要求。
 ---
 
 import { Aside, Steps, TabItem, Tabs } from '@astrojs/starlight/components';
 
-PredatorLite v1.3.0 提供两个相互独立的分发渠道：**GitHub Releases** 与 **Microsoft Store**。对于每一个 Stable 正式版本，两个渠道均由同一版本号与同一源码提交构建。
+PredatorLite v1.3.1 提供两个相互独立的分发渠道：**GitHub Releases** 与 **Microsoft Store**。对于每一个 Stable 正式版本，两个渠道均由同一版本号与同一源码提交构建。
 
 ## 系统与运行库前提
 
@@ -43,8 +43,8 @@ PredatorLite v1.3.0 提供两个相互独立的分发渠道：**GitHub Releases*
       3. 在 PowerShell 中核验 SHA-256 校验值，确保与 `.sha256` 文件内容完全一致：
 
          ```powershell
-         Get-FileHash .\PredatorLite-Setup-1.3.0-win-x64.exe -Algorithm SHA256
-         Get-Content .\PredatorLite-Setup-1.3.0-win-x64.exe.sha256
+         Get-FileHash .\PredatorLite-Setup-1.3.1-win-x64.exe -Algorithm SHA256
+         Get-Content .\PredatorLite-Setup-1.3.1-win-x64.exe.sha256
          ```
 
       4. 运行安装程序并按提示授予管理员权限，使安装程序将文件写入受保护目录（默认 `%ProgramFiles%\PredatorLite`）。
@@ -65,8 +65,8 @@ PredatorLite v1.3.0 提供两个相互独立的分发渠道：**GitHub Releases*
       3. 校验 SHA-256 哈希值：
 
          ```powershell
-         Get-FileHash .\PredatorLite-1.3.0-win-x64-portable.zip -Algorithm SHA256
-         Get-Content .\PredatorLite-1.3.0-win-x64-portable.zip.sha256
+         Get-FileHash .\PredatorLite-1.3.1-win-x64-portable.zip -Algorithm SHA256
+         Get-Content .\PredatorLite-1.3.1-win-x64-portable.zip.sha256
          ```
 
       4. 将压缩包**完整解压**到一个独立文件夹中，并保持目录结构完整（切勿只单独复制 `PredatorLite.exe`，因为该布局为框架依赖的平衡型 ReadyToRun 目录，包含主程序、`PredatorLite.FanGuard.exe` 与所需托管程序集）。

@@ -90,7 +90,7 @@ dotnet run --project benchmarks\PredatorLite.Benchmarks\PredatorLite.Benchmarks.
 
 ## 多通道发布打包、签名门禁与 GitHub Release
 
-[`Directory.Build.props`](https://github.com/XYZ1024-alt/PredatorLite/blob/main/Directory.Build.props) 维护三段基础版本（当前为 `1.3.0`）。发布脚本按通道派生 `1.3.0-beta.<N>`、`1.3.0-rc.<N>` 或 `1.3.0`，并保证四段数字文件版本号严格满足 `Beta < RC < Stable` 以支持 Inno Setup 平滑原地升级。
+[`Directory.Build.props`](https://github.com/XYZ1024-alt/PredatorLite/blob/main/Directory.Build.props) 维护三段基础版本（当前为 `1.3.1`）。发布脚本按通道派生 `1.3.1-beta.<N>`、`1.3.1-rc.<N>` 或 `1.3.1`，并保证四段数字文件版本号严格满足 `Beta < RC < Stable` 以支持 Inno Setup 平滑原地升级。
 
 <Tabs>
 <TabItem label="本地打包与签名门禁">
@@ -99,19 +99,19 @@ dotnet run --project benchmarks\PredatorLite.Benchmarks\PredatorLite.Benchmarks.
 
 ```powershell
 # Stable 正式版
-.\build\prepare-release.ps1 -Version 1.3.0 -Channel Stable
+.\build\prepare-release.ps1 -Version 1.3.1 -Channel Stable
 
 # RC 候选版（Iteration 范围 1–9999）
-.\build\prepare-release.ps1 -Version 1.3.0 -Channel RC -Iteration 1
+.\build\prepare-release.ps1 -Version 1.3.1 -Channel RC -Iteration 1
 
 # Beta 内部测试版（Iteration 范围 1–9999）
-.\build\prepare-release.ps1 -Version 1.3.0 -Channel Beta -Iteration 1
+.\build\prepare-release.ps1 -Version 1.3.1 -Channel Beta -Iteration 1
 ```
 
-每次运行会在 `publish\release` 生成且仅生成 4 个匹配文件（以 `1.3.0-rc.1` 为例）：
+每次运行会在 `publish\release` 生成且仅生成 4 个匹配文件（以 `1.3.1-rc.1` 为例）：
 
-- `PredatorLite-1.3.0-rc.1-win-x64-portable.zip` 与 `.sha256`
-- `PredatorLite-Setup-1.3.0-rc.1-win-x64.exe` 与 `.sha256`
+- `PredatorLite-1.3.1-rc.1-win-x64-portable.zip` 与 `.sha256`
+- `PredatorLite-Setup-1.3.1-rc.1-win-x64.exe` 与 `.sha256`
 
 ### 本地未签名安装测试包
 
@@ -119,7 +119,7 @@ dotnet run --project benchmarks\PredatorLite.Benchmarks\PredatorLite.Benchmarks.
 .\build\build-installer.ps1 -SkipSigning
 ```
 
-产物输出至被 Git 忽略的 `artifacts\installer\unsigned\PredatorLite-Setup-1.3.0-win-x64-unsigned.exe`，不读写 `publish`。该产物**仅用于本地测试**，严禁作为正式资产对外分发。
+产物输出至被 Git 忽略的 `artifacts\installer\unsigned\PredatorLite-Setup-1.3.1-win-x64-unsigned.exe`，不读写 `publish`。该产物**仅用于本地测试**，严禁作为正式资产对外分发。
 
 ### 签名集成测试与可选 Authenticode 构建
 
@@ -164,10 +164,10 @@ Microsoft Store（产品 ID `9PBFRHTRXL2Q`，包标识 `XYZ1024.PredatorLite`，
    需要安装 Visual Studio MSIX Packaging Tools / WAP 目标：
 
    ```powershell
-   .\build\build-store-package.ps1 -Configuration Release -Version 1.3.0 -Mode StoreUpload
+   .\build\build-store-package.ps1 -Configuration Release -Version 1.3.1 -Mode StoreUpload
    .\build\test-store-package.ps1 `
-     -PackagePath publish\store\PredatorLite-Store-1.3.0-win-x64.msixupload `
-     -ExpectedVersion 1.3.0.0
+     -PackagePath publish\store\PredatorLite-Store-1.3.1-win-x64.msixupload `
+     -ExpectedVersion 1.3.1.0
    ```
 
    校验脚本会确认输出为单一 x64 `.msixupload`（不含 ARM/x86、符号或证书私钥），包含自带 .NET 10 运行时的 `PredatorLite.exe` 与 `PredatorLite.FanGuard.exe`、全部 PRI/XBF 资源、`runFullTrust` 与 `PredatorLiteStartup`，并且**完全不含 `PredatorLite.ElevatedHelper.*`、`allowElevation` 或提权辅助扩展**。

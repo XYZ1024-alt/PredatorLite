@@ -7,7 +7,7 @@
   <h1>PredatorLite</h1>
   <p><strong>A lightweight, ordinary-user, safety-first PredatorSense alternative for Acer Predator laptops.</strong></p>
   <p>
-    <a href="https://github.com/XYZ1024-alt/PredatorLite/releases"><img src="https://img.shields.io/badge/release-v1.3.0-0284C7" alt="Release v1.3.0" /></a>
+    <a href="https://github.com/XYZ1024-alt/PredatorLite/releases"><img src="https://img.shields.io/badge/release-v1.3.1-0284C7" alt="Release v1.3.1" /></a>
     <a href="https://github.com/XYZ1024-alt/PredatorLite/actions/workflows/build.yml"><img src="https://github.com/XYZ1024-alt/PredatorLite/actions/workflows/build.yml/badge.svg" alt="Build CI" /></a>
     <img src="https://img.shields.io/badge/Windows%2011-24H2%20x64-0078D4" alt="Windows 11 24H2 x64" />
     <img src="https://img.shields.io/badge/.NET-10-512BD4" alt=".NET 10" />
@@ -149,22 +149,22 @@ Output is written to `publish\win-x64` containing the main app, `PredatorLite.Fa
 
 The publish script builds each executable separately and merges only owned outputs into the validated balanced ReadyToRun layout: startup-critical assemblies use R2R while deferred telemetry and unused AI/ML/Widgets managed projections remain IL. It rejects non-AMD64 native PEs, 32-bit managed assemblies, ARM/x86 subdirectories, TraceEvent leftovers, and local Windows ML native runtimes, enforcing an **80 MiB** R2R budget. Use `.\build\publish.ps1 -ReadyToRun:$false` for an IL comparison layout (**65 MiB** budget); release assets always use ReadyToRun.
 
-[`Directory.Build.props`](Directory.Build.props) holds the three-component base version (`1.3.0`); the release tooling generates `1.3.0-beta.1`, `1.3.0-rc.1`, or `1.3.0` from the `Beta`, `RC`, or `Stable` channel (validated by `.\build\test-release-version.ps1`).
+[`Directory.Build.props`](Directory.Build.props) holds the three-component base version (`1.3.1`); the release tooling generates `1.3.1-beta.1`, `1.3.1-rc.1`, or `1.3.1` from the `Beta`, `RC`, or `Stable` channel (validated by `.\build\test-release-version.ps1`).
 
 ### Local Release Asset Preparation
 
 ```powershell
-.\build\prepare-release.ps1 -Version 1.3.0 -Channel Stable
-.\build\prepare-release.ps1 -Version 1.3.0 -Channel RC -Iteration 1
-.\build\prepare-release.ps1 -Version 1.3.0 -Channel Beta -Iteration 1
+.\build\prepare-release.ps1 -Version 1.3.1 -Channel Stable
+.\build\prepare-release.ps1 -Version 1.3.1 -Channel RC -Iteration 1
+.\build\prepare-release.ps1 -Version 1.3.1 -Channel Beta -Iteration 1
 ```
 
-Each run writes exactly four assets to `publish\release` (example for `1.3.0-rc.1`):
+Each run writes exactly four assets to `publish\release` (example for `1.3.1-rc.1`):
 
-- `PredatorLite-1.3.0-rc.1-win-x64-portable.zip`
-- `PredatorLite-1.3.0-rc.1-win-x64-portable.zip.sha256`
-- `PredatorLite-Setup-1.3.0-rc.1-win-x64.exe`
-- `PredatorLite-Setup-1.3.0-rc.1-win-x64.exe.sha256`
+- `PredatorLite-1.3.1-rc.1-win-x64-portable.zip`
+- `PredatorLite-1.3.1-rc.1-win-x64-portable.zip.sha256`
+- `PredatorLite-Setup-1.3.1-rc.1-win-x64.exe`
+- `PredatorLite-Setup-1.3.1-rc.1-win-x64.exe.sha256`
 
 ### Local Unsigned Installer Test Package
 
@@ -172,7 +172,7 @@ Each run writes exactly four assets to `publish\release` (example for `1.3.0-rc.
 .\build\build-installer.ps1 -SkipSigning
 ```
 
-Writes `artifacts\installer\unsigned\PredatorLite-Setup-1.3.0-win-x64-unsigned.exe` under the ignored `artifacts` directory without reading or modifying `publish`. This path is strictly for local testing and signing gates—never publish it as a release asset. Public CI ([`.github/workflows/build.yml`](.github/workflows/build.yml)) verifies the build and RC installer without uploading downloadable artifacts.
+Writes `artifacts\installer\unsigned\PredatorLite-Setup-1.3.1-win-x64-unsigned.exe` under the ignored `artifacts` directory without reading or modifying `publish`. This path is strictly for local testing and signing gates—never publish it as a release asset. Public CI ([`.github/workflows/build.yml`](.github/workflows/build.yml)) verifies the build and RC installer without uploading downloadable artifacts.
 
 ### GitHub Release Workflow
 

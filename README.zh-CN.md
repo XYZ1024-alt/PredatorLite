@@ -7,7 +7,7 @@
   <h1>PredatorLite</h1>
   <p><strong>轻量、普通用户权限、安全优先的 Acer Predator 设备 PredatorSense 替代方案。</strong></p>
   <p>
-    <a href="https://github.com/XYZ1024-alt/PredatorLite/releases"><img src="https://img.shields.io/badge/release-v1.3.0-0284C7" alt="版本 v1.3.0" /></a>
+    <a href="https://github.com/XYZ1024-alt/PredatorLite/releases"><img src="https://img.shields.io/badge/release-v1.3.1-0284C7" alt="版本 v1.3.1" /></a>
     <a href="https://github.com/XYZ1024-alt/PredatorLite/actions/workflows/build.yml"><img src="https://github.com/XYZ1024-alt/PredatorLite/actions/workflows/build.yml/badge.svg" alt="构建状态" /></a>
     <img src="https://img.shields.io/badge/Windows%2011-24H2%20x64-0078D4" alt="Windows 11 24H2 x64" />
     <img src="https://img.shields.io/badge/.NET-10-512BD4" alt=".NET 10" />
@@ -149,22 +149,22 @@ dotnet run --project src\PredatorLite.App\PredatorLite.App.csproj
 
 发布脚本分别发布三个可执行项目并仅合并各自拥有的文件，默认生成经过实测验证的平衡型 ReadyToRun 布局：启动关键程序集启用 R2R，延迟遥测与未使用的 AI/ML/Widgets 托管投影保持 IL。脚本会拒绝非 AMD64 原生 PE、32 位托管程序集、ARM/x86 子目录、TraceEvent 残留以及框架依赖布局中不应本地携带的 Windows ML 原生运行库，并执行 **80 MiB** R2R 体积预算。可通过 `.\build\publish.ps1 -ReadyToRun:$false` 生成 IL 对照布局（**65 MiB** 预算）；正式发布资产固定采用 ReadyToRun 布局。
 
-[`Directory.Build.props`](Directory.Build.props) 维护三段基础版本（`1.3.0`）；发布脚本按 `Beta`、`RC` 或 `Stable` 通道派生 `1.3.0-beta.1`、`1.3.0-rc.1` 或 `1.3.0`（由 `.\build\test-release-version.ps1` 校验）。
+[`Directory.Build.props`](Directory.Build.props) 维护三段基础版本（`1.3.1`）；发布脚本按 `Beta`、`RC` 或 `Stable` 通道派生 `1.3.1-beta.1`、`1.3.1-rc.1` 或 `1.3.1`（由 `.\build\test-release-version.ps1` 校验）。
 
 ### 本地准备发布资产
 
 ```powershell
-.\build\prepare-release.ps1 -Version 1.3.0 -Channel Stable
-.\build\prepare-release.ps1 -Version 1.3.0 -Channel RC -Iteration 1
-.\build\prepare-release.ps1 -Version 1.3.0 -Channel Beta -Iteration 1
+.\build\prepare-release.ps1 -Version 1.3.1 -Channel Stable
+.\build\prepare-release.ps1 -Version 1.3.1 -Channel RC -Iteration 1
+.\build\prepare-release.ps1 -Version 1.3.1 -Channel Beta -Iteration 1
 ```
 
-每次执行会在 `publish\release` 输出且仅输出四个资产（以 `1.3.0-rc.1` 为例）：
+每次执行会在 `publish\release` 输出且仅输出四个资产（以 `1.3.1-rc.1` 为例）：
 
-- `PredatorLite-1.3.0-rc.1-win-x64-portable.zip`
-- `PredatorLite-1.3.0-rc.1-win-x64-portable.zip.sha256`
-- `PredatorLite-Setup-1.3.0-rc.1-win-x64.exe`
-- `PredatorLite-Setup-1.3.0-rc.1-win-x64.exe.sha256`
+- `PredatorLite-1.3.1-rc.1-win-x64-portable.zip`
+- `PredatorLite-1.3.1-rc.1-win-x64-portable.zip.sha256`
+- `PredatorLite-Setup-1.3.1-rc.1-win-x64.exe`
+- `PredatorLite-Setup-1.3.1-rc.1-win-x64.exe.sha256`
 
 ### 本地未签名安装测试包
 
@@ -172,7 +172,7 @@ dotnet run --project src\PredatorLite.App\PredatorLite.App.csproj
 .\build\build-installer.ps1 -SkipSigning
 ```
 
-产物输出至被 Git 忽略的 `artifacts\installer\unsigned\PredatorLite-Setup-1.3.0-win-x64-unsigned.exe`，不会读写 `publish`。该路径仅用于本地测试与签名门禁，严禁作为正式发布资产对外分发。公开 CI（[`.github/workflows/build.yml`](.github/workflows/build.yml)）仅验证构建与 RC 安装程序，不上传可下载 artifact。
+产物输出至被 Git 忽略的 `artifacts\installer\unsigned\PredatorLite-Setup-1.3.1-win-x64-unsigned.exe`，不会读写 `publish`。该路径仅用于本地测试与签名门禁，严禁作为正式发布资产对外分发。公开 CI（[`.github/workflows/build.yml`](.github/workflows/build.yml)）仅验证构建与 RC 安装程序，不上传可下载 artifact。
 
 ### GitHub Release 工作流
 

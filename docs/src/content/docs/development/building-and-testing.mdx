@@ -128,12 +128,12 @@ Signed builds stage in an isolated `artifacts` workspace without mutating `publi
 
 ## Release Channels & GitHub Workflows
 
-`Directory.Build.props` defines the three-component base version (currently `1.3.0`). `build/prepare-release.ps1` produces exactly four matching ReadyToRun assets in `publish\release`—portable ZIP, Inno Setup EXE, and one `.sha256` sidecar for each:
+`Directory.Build.props` defines the three-component base version (currently `1.3.1`). `build/prepare-release.ps1` produces exactly four matching ReadyToRun assets in `publish\release`—portable ZIP, Inno Setup EXE, and one `.sha256` sidecar for each:
 
 ```powershell
-.\build\prepare-release.ps1 -Version 1.3.0 -Channel Stable
-.\build\prepare-release.ps1 -Version 1.3.0 -Channel RC -Iteration 1
-.\build\prepare-release.ps1 -Version 1.3.0 -Channel Beta -Iteration 1
+.\build\prepare-release.ps1 -Version 1.3.1 -Channel Stable
+.\build\prepare-release.ps1 -Version 1.3.1 -Channel RC -Iteration 1
+.\build\prepare-release.ps1 -Version 1.3.1 -Channel Beta -Iteration 1
 ```
 
 ### CI vs. Manual Release Workflow Policy
@@ -156,21 +156,21 @@ Microsoft Store distributes **Stable releases only** (never Beta or RC), built f
 1. **Build and validate the Store upload candidate**
 
    ```powershell
-   .\build\build-store-package.ps1 -Configuration Release -Version 1.3.0 -Mode StoreUpload
+   .\build\build-store-package.ps1 -Configuration Release -Version 1.3.1 -Mode StoreUpload
 
    .\build\test-store-package.ps1 `
-     -PackagePath publish\store\PredatorLite-Store-1.3.0-win-x64.msixupload `
-     -ExpectedVersion 1.3.0.0
+     -PackagePath publish\store\PredatorLite-Store-1.3.1-win-x64.msixupload `
+     -ExpectedVersion 1.3.1.0
    ```
 
-   Produces `publish\store\PredatorLite-Store-1.3.0-win-x64.msixupload` and its `.sha256` sidecar. Validation enforces exact Partner Center identity (`XYZ1024.PredatorLite`, publisher `CN=AD743FEC-8EA7-47AF-A7E4-DB022A7071DA`, product `9PBFRHTRXL2Q`), x64-only MSIX, `.NET 10` self-contained runtime, `PredatorLite.exe` + `PredatorLite.FanGuard.exe`, `PredatorLiteStartup` task, complete PRI/XBF resources, and complete absence of `PredatorLite.ElevatedHelper.*`, `allowElevation`, and `windows.fullTrustProcess` helper extensions.
+   Produces `publish\store\PredatorLite-Store-1.3.1-win-x64.msixupload` and its `.sha256` sidecar. Validation enforces exact Partner Center identity (`XYZ1024.PredatorLite`, publisher `CN=AD743FEC-8EA7-47AF-A7E4-DB022A7071DA`, product `9PBFRHTRXL2Q`), x64-only MSIX, `.NET 10` self-contained runtime, `PredatorLite.exe` + `PredatorLite.FanGuard.exe`, `PredatorLiteStartup` task, complete PRI/XBF resources, and complete absence of `PredatorLite.ElevatedHelper.*`, `allowElevation`, and `windows.fullTrustProcess` helper extensions.
 
 2. **Optional disposable-VM Sideload test**
 
    ```powershell
    .\build\build-store-package.ps1 `
      -Configuration Release `
-     -Version 1.3.0 `
+     -Version 1.3.1 `
      -Mode Sideload `
      -CertificatePath C:\secure\PredatorLite-Test.pfx `
      -CertificatePassword $certificatePassword
