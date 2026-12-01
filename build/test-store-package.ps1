@@ -343,6 +343,7 @@ try {
         "Resources\Strings.enUS.xbf",
         "Resources\Strings.zhCN.xbf",
         "Resources\Theme.xbf",
+        "Resources\SettingsStyles.xbf",
         "Views\CoolingPage.xbf",
         "Views\HomePage.xbf",
         "Views\LightingPage.xbf",

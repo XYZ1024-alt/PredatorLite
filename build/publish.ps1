@@ -378,6 +378,7 @@ try {
         "Resources\Strings.enUS.xbf",
         "Resources\Strings.zhCN.xbf",
         "Resources\Theme.xbf",
+        "Resources\SettingsStyles.xbf",
         "Views\MainShell.xbf",
         "Views\HomePage.xbf",
         "Views\CoolingPage.xbf",
