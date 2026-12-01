@@ -7,7 +7,6 @@
   <ItemGroup>
     <PackageReference Include="LibreHardwareMonitorLib" />
     <PackageReference Include="System.Management" />
-    <PackageReference Include="System.ServiceProcess.ServiceController" />
   </ItemGroup>
 
   <PropertyGroup>

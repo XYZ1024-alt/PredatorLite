@@ -37,7 +37,8 @@ function Invoke-ProjectPublish {
         [Parameter(Mandatory)]
         [string]$Destination,
         [Parameter(Mandatory)]
-        [bool]$UseReadyToRun
+        [bool]$UseReadyToRun,
+        [string[]]$AdditionalMsBuildArguments = @()
     )
 
     $readyToRunValue = $UseReadyToRun.ToString().ToLowerInvariant()
@@ -60,7 +61,7 @@ function Invoke-ProjectPublish {
         "-p:FileVersion=$($releaseVersion.FileVersion)",
         "-p:InformationalVersion=$($releaseVersion.ReleaseVersion)",
         "-p:IncludeSourceRevisionInInformationalVersion=false"
-    )
+    ) + $AdditionalMsBuildArguments
 
     & dotnet $arguments
     if ($LASTEXITCODE -ne 0) {
@@ -257,6 +258,52 @@ try {
     Remove-DirectoryWithRetry -Path $destination
     New-Item -ItemType Directory -Path $stagingRoot -Force | Out-Null
 
+    $fanGuardPublishTargets = Join-Path $stagingRoot "fan-guard-publish.targets"
+    [System.IO.File]::WriteAllText(
+        $fanGuardPublishTargets,
+        @'
+<Project>
+  <Target Name="ForceFanGuardPublishDependencyFile"
+          AfterTargets="_ComputeUseBuildDependencyFile"
+          Condition="'$(MSBuildProjectName)' == 'PredatorLite.FanGuard'">
+    <PropertyGroup>
+      <_UseBuildDependencyFile>false</_UseBuildDependencyFile>
+    </PropertyGroup>
+  </Target>
+  <Target Name="SuppressNonWindowsPosixNativePublishAssets"
+          BeforeTargets="_ResolveCopyLocalAssetsForPublish;GeneratePublishDependencyFile"
+          DependsOnTargets="ResolveLockFileCopyLocalFiles"
+          Condition="'$(MSBuildProjectName)' == 'PredatorLite.FanGuard'">
+    <ItemGroup>
+      <NativeCopyLocalItems Remove="@(NativeCopyLocalItems)"
+                            Condition="'%(NativeCopyLocalItems.NuGetPackageId)' == 'Mono.Posix.NETStandard' and
+                                       '%(NativeCopyLocalItems.Filename)%(NativeCopyLocalItems.Extension)' == 'libMonoPosixHelper.dll'" />
+      <ReferenceCopyLocalPaths Remove="@(ReferenceCopyLocalPaths)"
+                               Condition="'%(ReferenceCopyLocalPaths.NuGetPackageId)' == 'Mono.Posix.NETStandard' and
+                                          '%(ReferenceCopyLocalPaths.AssetType)' == 'native' and
+                                          '%(ReferenceCopyLocalPaths.Filename)%(ReferenceCopyLocalPaths.Extension)' == 'libMonoPosixHelper.dll'" />
+      <_ResolvedCopyLocalBuildAssets Remove="@(_ResolvedCopyLocalBuildAssets)"
+                                     Condition="'%(_ResolvedCopyLocalBuildAssets.NuGetPackageId)' == 'Mono.Posix.NETStandard' and
+                                                '%(_ResolvedCopyLocalBuildAssets.AssetType)' == 'native' and
+                                                '%(_ResolvedCopyLocalBuildAssets.Filename)%(_ResolvedCopyLocalBuildAssets.Extension)' == 'libMonoPosixHelper.dll'" />
+    </ItemGroup>
+  </Target>
+</Project>
+'@,
+        [System.Text.UTF8Encoding]::new($false))
+
+    $helperPublishTargets = Join-Path $stagingRoot "elevated-helper-publish.targets"
+    [System.IO.File]::WriteAllText(
+        $helperPublishTargets,
+        @'
+<Project>
+  <ItemGroup Condition="'$(MSBuildProjectName)' == 'PredatorLite.ElevatedHelper'">
+    <PublishReadyToRunExclude Include="System.Diagnostics.EventLog.dll" />
+  </ItemGroup>
+</Project>
+'@,
+        [System.Text.UTF8Encoding]::new($false))
+
     Invoke-ProjectPublish `
         -Project (Join-Path $repositoryRoot "src\PredatorLite.App\PredatorLite.App.csproj") `
         -Destination $appStage `
@@ -264,11 +311,13 @@ try {
     Invoke-ProjectPublish `
         -Project (Join-Path $repositoryRoot "src\PredatorLite.FanGuard\PredatorLite.FanGuard.csproj") `
         -Destination $fanGuardStage `
-        -UseReadyToRun $ReadyToRun
+        -UseReadyToRun $ReadyToRun `
+        -AdditionalMsBuildArguments @("-p:CustomAfterMicrosoftCommonTargets=$fanGuardPublishTargets")
     Invoke-ProjectPublish `
         -Project (Join-Path $repositoryRoot "src\PredatorLite.ElevatedHelper\PredatorLite.ElevatedHelper.csproj") `
         -Destination $helperStage `
-        -UseReadyToRun $ReadyToRun
+        -UseReadyToRun $ReadyToRun `
+        -AdditionalMsBuildArguments @("-p:CustomAfterMicrosoftCommonTargets=$helperPublishTargets")
 
     $unexpectedAppCompanions = @(
         Get-ChildItem -LiteralPath $appStage -File |
@@ -291,7 +340,10 @@ try {
         @{ Stage = $helperStage; Name = "PredatorLite.ElevatedHelper.exe" },
         @{ Stage = $helperStage; Name = "PredatorLite.ElevatedHelper.dll" },
         @{ Stage = $helperStage; Name = "PredatorLite.ElevatedHelper.deps.json" },
-        @{ Stage = $helperStage; Name = "PredatorLite.ElevatedHelper.runtimeconfig.json" }
+        @{ Stage = $helperStage; Name = "PredatorLite.ElevatedHelper.runtimeconfig.json" },
+        @{ Stage = $helperStage; Name = "System.ServiceProcess.ServiceController.dll" },
+        @{ Stage = $helperStage; Name = "System.Diagnostics.EventLog.dll" },
+        @{ Stage = $helperStage; Name = "System.Diagnostics.EventLog.Messages.dll" }
     )
     foreach ($file in $companionFiles) {
         $source = Join-Path $file.Stage $file.Name
@@ -342,6 +394,9 @@ try {
         "PredatorLite.ElevatedHelper.dll",
         "PredatorLite.ElevatedHelper.deps.json",
         "PredatorLite.ElevatedHelper.runtimeconfig.json",
+        "System.ServiceProcess.ServiceController.dll",
+        "System.Diagnostics.EventLog.dll",
+        "System.Diagnostics.EventLog.Messages.dll",
         "Microsoft.WindowsAppRuntime.Bootstrap.dll",
         "Microsoft.WindowsAppRuntime.Bootstrap.Net.dll",
         "Assets\PredatorLiteFluent.ico",
@@ -390,6 +445,7 @@ try {
         "DirectML.dll",
         "KernelTraceControl.dll",
         "KernelTraceControl.Win61.dll",
+        "libMonoPosixHelper.dll",
         "Microsoft.Diagnostics.FastSerialization.dll",
         "Microsoft.Diagnostics.NETCore.Client.dll",
         "Microsoft.Diagnostics.Tracing.TraceEvent.dll",
@@ -423,11 +479,27 @@ try {
             "Microsoft.Extensions.Logging/",
             "Microsoft.Extensions.Logging.Abstractions/",
             "Microsoft.Extensions.Options/",
-            "Microsoft.Extensions.Primitives/") `
+            "Microsoft.Extensions.Primitives/",
+            "System.Diagnostics.EventLog/",
+            "System.ServiceProcess.ServiceController/") `
         -FileNames @(
             "DirectML.dll",
+            "libMonoPosixHelper.dll",
             "Microsoft.Windows.AI.MachineLearning.dll",
-            "onnxruntime.dll")
+            "onnxruntime.dll",
+            "System.Diagnostics.EventLog.dll",
+            "System.Diagnostics.EventLog.Messages.dll",
+            "System.ServiceProcess.ServiceController.dll")
+    Assert-DependencyAssetsAbsent `
+        -Path (Join-Path $destination "PredatorLite.FanGuard.deps.json") `
+        -PackagePrefixes @(
+            "System.Diagnostics.EventLog/",
+            "System.ServiceProcess.ServiceController/") `
+        -FileNames @(
+            "libMonoPosixHelper.dll",
+            "System.Diagnostics.EventLog.dll",
+            "System.Diagnostics.EventLog.Messages.dll",
+            "System.ServiceProcess.ServiceController.dll")
 
     foreach ($runtimeBinary in @("coreclr.dll", "hostfxr.dll", "System.Private.CoreLib.dll")) {
         if (Test-Path -LiteralPath (Join-Path $destination $runtimeBinary) -PathType Leaf) {
@@ -450,15 +522,24 @@ try {
         "CommunityToolkit.Mvvm.dll",
         "H.NotifyIcon.dll",
         "H.NotifyIcon.WinUI.dll",
+        "Microsoft.InteractiveExperiences.Projection.dll",
+        "Microsoft.Windows.AppLifecycle.Projection.dll",
         "Microsoft.WinUI.dll"
     )
     $deferredIlAssemblies = @(
         "BlackSharp.Core.dll",
+        "CommunityToolkit.Common.dll",
+        "CommunityToolkit.WinUI.Controls.SettingsControls.dll",
+        "CommunityToolkit.WinUI.Extensions.dll",
+        "CommunityToolkit.WinUI.Helpers.dll",
+        "CommunityToolkit.WinUI.Triggers.dll",
         "DiskInfoToolkit.dll",
         "HidSharp.dll",
         "LibreHardwareMonitorLib.dll",
         "Microsoft.Graphics.Imaging.Projection.dll",
         "Microsoft.ML.OnnxRuntime.dll",
+        "Microsoft.Security.Authentication.OAuth.Projection.dll",
+        "Microsoft.Web.WebView2.Core.Projection.dll",
         "Microsoft.Windows.AI.ContentSafety.Projection.dll",
         "Microsoft.Windows.AI.Foundation.Projection.dll",
         "Microsoft.Windows.AI.Imaging.Projection.dll",
@@ -466,11 +547,24 @@ try {
         "Microsoft.Windows.AI.Projection.dll",
         "Microsoft.Windows.AI.Text.Projection.dll",
         "Microsoft.Windows.AI.Video.Projection.dll",
+        "Microsoft.Windows.ApplicationModel.Background.Projection.dll",
+        "Microsoft.Windows.AppNotifications.Builder.Projection.dll",
+        "Microsoft.Windows.AppNotifications.Projection.dll",
+        "Microsoft.Windows.BadgeNotifications.Projection.dll",
+        "Microsoft.Windows.Management.Deployment.Projection.dll",
+        "Microsoft.Windows.Media.Capture.Projection.dll",
+        "Microsoft.Windows.PushNotifications.Projection.dll",
+        "Microsoft.Windows.Security.AccessControl.Projection.dll",
+        "Microsoft.Windows.Storage.Pickers.Projection.dll",
+        "Microsoft.Windows.Storage.Projection.dll",
         "Microsoft.Windows.Widgets.Projection.dll",
         "Microsoft.WindowsAppRuntime.Bootstrap.Net.dll",
         "Mono.Posix.NETStandard.dll",
         "RAMSPDToolkit-NDD.dll",
+        "System.CodeDom.dll",
+        "System.Diagnostics.EventLog.dll",
         "System.IO.Ports.dll",
+        "System.Management.dll",
         "System.Numerics.Tensors.dll"
     )
     if ($ReadyToRun) {

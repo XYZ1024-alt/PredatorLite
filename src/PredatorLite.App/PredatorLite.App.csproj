@@ -66,8 +66,16 @@
       <CompanionFile
         Include="$(MSBuildProjectDirectory)\..\PredatorLite.ElevatedHelper\bin\$(Configuration)\$(PredatorLiteWindowsTargetFramework)\$(RuntimeIdentifier)\PredatorLite.ElevatedHelper.*"
         Condition="'$(DistributionChannel)' != 'Store'" />
+      <CompanionFile
+        Include="$(MSBuildProjectDirectory)\..\PredatorLite.ElevatedHelper\bin\$(Configuration)\$(PredatorLiteWindowsTargetFramework)\$(RuntimeIdentifier)\System.ServiceProcess.ServiceController.dll;
+                 $(MSBuildProjectDirectory)\..\PredatorLite.ElevatedHelper\bin\$(Configuration)\$(PredatorLiteWindowsTargetFramework)\$(RuntimeIdentifier)\System.Diagnostics.EventLog.dll;
+                 $(MSBuildProjectDirectory)\..\PredatorLite.ElevatedHelper\bin\$(Configuration)\$(PredatorLiteWindowsTargetFramework)\$(RuntimeIdentifier)\System.Diagnostics.EventLog.Messages.dll"
+        Condition="'$(DistributionChannel)' != 'Store'" />
       <StoreExcludedHelperFile
-        Include="$(OutDir)PredatorLite.ElevatedHelper.*"
+        Include="$(OutDir)PredatorLite.ElevatedHelper.*;
+                 $(OutDir)System.ServiceProcess.ServiceController.dll;
+                 $(OutDir)System.Diagnostics.EventLog.dll;
+                 $(OutDir)System.Diagnostics.EventLog.Messages.dll"
         Condition="'$(DistributionChannel)' == 'Store'" />
     </ItemGroup>
     <Copy SourceFiles="@(CompanionFile)" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
@@ -107,11 +115,18 @@
 
   <ItemGroup>
     <PublishReadyToRunExclude Include="BlackSharp.Core.dll" />
+    <PublishReadyToRunExclude Include="CommunityToolkit.Common.dll" />
+    <PublishReadyToRunExclude Include="CommunityToolkit.WinUI.Controls.SettingsControls.dll" />
+    <PublishReadyToRunExclude Include="CommunityToolkit.WinUI.Extensions.dll" />
+    <PublishReadyToRunExclude Include="CommunityToolkit.WinUI.Helpers.dll" />
+    <PublishReadyToRunExclude Include="CommunityToolkit.WinUI.Triggers.dll" />
     <PublishReadyToRunExclude Include="DiskInfoToolkit.dll" />
     <PublishReadyToRunExclude Include="HidSharp.dll" />
     <PublishReadyToRunExclude Include="LibreHardwareMonitorLib.dll" />
     <PublishReadyToRunExclude Include="Microsoft.Graphics.Imaging.Projection.dll" />
     <PublishReadyToRunExclude Include="Microsoft.ML.OnnxRuntime.dll" />
+    <PublishReadyToRunExclude Include="Microsoft.Security.Authentication.OAuth.Projection.dll" />
+    <PublishReadyToRunExclude Include="Microsoft.Web.WebView2.Core.Projection.dll" />
     <PublishReadyToRunExclude Include="Microsoft.Windows.AI.ContentSafety.Projection.dll" />
     <PublishReadyToRunExclude Include="Microsoft.Windows.AI.Foundation.Projection.dll" />
     <PublishReadyToRunExclude Include="Microsoft.Windows.AI.Imaging.Projection.dll" />
@@ -119,11 +134,23 @@
     <PublishReadyToRunExclude Include="Microsoft.Windows.AI.Projection.dll" />
     <PublishReadyToRunExclude Include="Microsoft.Windows.AI.Text.Projection.dll" />
     <PublishReadyToRunExclude Include="Microsoft.Windows.AI.Video.Projection.dll" />
+    <PublishReadyToRunExclude Include="Microsoft.Windows.ApplicationModel.Background.Projection.dll" />
+    <PublishReadyToRunExclude Include="Microsoft.Windows.AppNotifications.Builder.Projection.dll" />
+    <PublishReadyToRunExclude Include="Microsoft.Windows.AppNotifications.Projection.dll" />
+    <PublishReadyToRunExclude Include="Microsoft.Windows.BadgeNotifications.Projection.dll" />
+    <PublishReadyToRunExclude Include="Microsoft.Windows.Management.Deployment.Projection.dll" />
+    <PublishReadyToRunExclude Include="Microsoft.Windows.Media.Capture.Projection.dll" />
+    <PublishReadyToRunExclude Include="Microsoft.Windows.PushNotifications.Projection.dll" />
+    <PublishReadyToRunExclude Include="Microsoft.Windows.Security.AccessControl.Projection.dll" />
+    <PublishReadyToRunExclude Include="Microsoft.Windows.Storage.Pickers.Projection.dll" />
+    <PublishReadyToRunExclude Include="Microsoft.Windows.Storage.Projection.dll" />
     <PublishReadyToRunExclude Include="Microsoft.Windows.Widgets.Projection.dll" />
     <PublishReadyToRunExclude Include="Microsoft.WindowsAppRuntime.Bootstrap.Net.dll" />
     <PublishReadyToRunExclude Include="Mono.Posix.NETStandard.dll" />
     <PublishReadyToRunExclude Include="RAMSPDToolkit-NDD.dll" />
+    <PublishReadyToRunExclude Include="System.CodeDom.dll" />
     <PublishReadyToRunExclude Include="System.IO.Ports.dll" />
+    <PublishReadyToRunExclude Include="System.Management.dll" />
     <PublishReadyToRunExclude Include="System.Numerics.Tensors.dll" />
   </ItemGroup>
 
@@ -145,6 +172,26 @@
     </ItemGroup>
   </Target>
 
+  <Target Name="SuppressNonWindowsPosixNativePublishAssets"
+          BeforeTargets="GenerateBuildDependencyFile;_ResolveCopyLocalAssetsForPublish;GeneratePublishDependencyFile"
+          DependsOnTargets="ResolveLockFileCopyLocalFiles"
+          Condition="'$(RuntimeIdentifier)' == 'win-x64' or
+                     $([System.String]::Copy('$(RuntimeIdentifier)').ToLowerInvariant().StartsWith('win-'))">
+    <ItemGroup>
+      <NativeCopyLocalItems Remove="@(NativeCopyLocalItems)"
+                            Condition="'%(NativeCopyLocalItems.NuGetPackageId)' == 'Mono.Posix.NETStandard' and
+                                       '%(NativeCopyLocalItems.Filename)%(NativeCopyLocalItems.Extension)' == 'libMonoPosixHelper.dll'" />
+      <ReferenceCopyLocalPaths Remove="@(ReferenceCopyLocalPaths)"
+                               Condition="'%(ReferenceCopyLocalPaths.NuGetPackageId)' == 'Mono.Posix.NETStandard' and
+                                          '%(ReferenceCopyLocalPaths.AssetType)' == 'native' and
+                                          '%(ReferenceCopyLocalPaths.Filename)%(ReferenceCopyLocalPaths.Extension)' == 'libMonoPosixHelper.dll'" />
+      <_ResolvedCopyLocalBuildAssets Remove="@(_ResolvedCopyLocalBuildAssets)"
+                                     Condition="'%(_ResolvedCopyLocalBuildAssets.NuGetPackageId)' == 'Mono.Posix.NETStandard' and
+                                                '%(_ResolvedCopyLocalBuildAssets.AssetType)' == 'native' and
+                                                '%(_ResolvedCopyLocalBuildAssets.Filename)%(_ResolvedCopyLocalBuildAssets.Extension)' == 'libMonoPosixHelper.dll'" />
+    </ItemGroup>
+  </Target>
+
   <Target Name="AddWinUiResourcesToPublish"
           BeforeTargets="ComputeFilesToPublish"
           Condition="'$(DistributionChannel)' == 'Store' and
@@ -155,7 +202,7 @@
     <ItemGroup>
       <WinUiPublishFile
         Include="$(OutDir)**\*.xbf"
-        Exclude="$(OutDir)AppX\**\*;$(PublishDir)**\*" />
+        Exclude="$(OutDir)AppX\**\*;$(OutDir)publish\**\*;$(PublishDir)**\*" />
       <ResolvedFileToPublish Include="@(WinUiPublishFile)">
         <RelativePath>%(WinUiPublishFile.RecursiveDir)%(WinUiPublishFile.Filename)%(WinUiPublishFile.Extension)</RelativePath>
         <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
@@ -171,7 +218,7 @@
     <ItemGroup>
       <WinUiPublishFile
         Include="$(OutDir)**\*.xbf"
-        Exclude="$(OutDir)AppX\**\*;$(PublishDir)**\*" />
+        Exclude="$(OutDir)AppX\**\*;$(OutDir)publish\**\*;$(PublishDir)**\*" />
     </ItemGroup>
     <MakeDir Directories="@(WinUiPublishFile->'$(PublishDir)%(RecursiveDir)')" />
     <Copy SourceFiles="@(WinUiPublishFile)"
