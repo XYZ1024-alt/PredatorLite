@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using PredatorLite.Core.Models;
 using PredatorLite.Platform.Windows.SystemIntegration;
 
@@ -138,5 +139,63 @@ public sealed class ServiceInspectorTests
         Assert.True(info.IsRequired);
         Assert.False(info.IsManagedConflict);
         Assert.Equal("4.0.3054.0", info.FileVersion);
+    }
+
+    [Theory]
+    [InlineData(1u, "Stopped")]
+    [InlineData(2u, "Start Pending")]
+    [InlineData(3u, "Stop Pending")]
+    [InlineData(4u, "Running")]
+    [InlineData(5u, "Continue Pending")]
+    [InlineData(6u, "Pause Pending")]
+    [InlineData(7u, "Paused")]
+    [InlineData(0u, "Unknown")]
+    [InlineData(99u, "Unknown")]
+    public void FormatServiceStateMapsWin32StatesToExpectedStrings(
+        uint currentState,
+        string expectedStatus)
+    {
+        Assert.Equal(expectedStatus, ServiceInspector.FormatServiceState(currentState));
+    }
+
+    [Theory]
+    [InlineData(0u, "Boot")]
+    [InlineData(1u, "System")]
+    [InlineData(2u, "Auto")]
+    [InlineData(3u, "Manual")]
+    [InlineData(4u, "Disabled")]
+    [InlineData(99u, "Unknown")]
+    public void FormatStartModeMapsWin32StartTypesToExpectedStrings(
+        uint startType,
+        string expectedStartMode)
+    {
+        Assert.Equal(expectedStartMode, ServiceInspector.FormatStartMode(startType));
+    }
+
+    [Fact]
+    public void ServiceStatusProcessStructSizeMatchesWin32Abi()
+    {
+        Assert.Equal(
+            (int)ServiceInspector.ServiceStatusProcessSize,
+            Marshal.SizeOf<ServiceInspector.ServiceStatusProcess>());
+    }
+
+    [Fact]
+    public void ReadReturnsExactNineManagedServicesInConfiguredOrder()
+    {
+        IReadOnlyList<ManagedServiceInfo> services = ServiceInspector.Read();
+        string[] expectedNames = ServiceInspector.RequiredServiceNames
+            .Concat(ServiceInspector.ManagedConflictServiceNames)
+            .ToArray();
+
+        Assert.Equal(expectedNames, services.Select(service => service.Name).ToArray());
+        foreach (ManagedServiceInfo service in services)
+        {
+            Assert.False(string.IsNullOrWhiteSpace(service.DisplayName));
+            Assert.False(string.IsNullOrWhiteSpace(service.Status));
+            Assert.False(string.IsNullOrWhiteSpace(service.StartMode));
+            Assert.Equal(ServiceInspector.IsRequiredService(service.Name), service.IsRequired);
+            Assert.Equal(ServiceInspector.IsManagedConflictService(service.Name), service.IsManagedConflict);
+        }
     }
 }

@@ -1,9 +1,12 @@
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
 namespace PredatorLite.Platform.Windows.SystemIntegration;
 
 internal static class DisplayController
 {
+    internal const short DevModeSize = 220;
+
     private const int EnumCurrentSettings = -1;
     private const int DmDisplayFrequency = 0x00400000;
     private const int CdsUpdateRegistry = 0x00000001;
@@ -17,7 +20,7 @@ internal static class DisplayController
             return [];
         }
 
-        HashSet<int> rates = [];
+        List<int> rates = [];
         for (int modeIndex = 0; ; modeIndex++)
         {
             DevMode mode = CreateDevMode();
@@ -28,13 +31,15 @@ internal static class DisplayController
 
             if (mode.PelsWidth == current.PelsWidth &&
                 mode.PelsHeight == current.PelsHeight &&
-                mode.DisplayFrequency is >= 30 and <= 1000)
+                mode.DisplayFrequency is >= 30 and <= 1000 &&
+                !rates.Contains(mode.DisplayFrequency))
             {
                 rates.Add(mode.DisplayFrequency);
             }
         }
 
-        return rates.OrderBy(rate => rate).ToArray();
+        rates.Sort();
+        return rates.ToArray();
     }
 
     public static int? GetCurrentRefreshRate()
@@ -66,15 +71,14 @@ internal static class DisplayController
 
     private static DevMode CreateDevMode() => new()
     {
-        DeviceName = string.Empty,
-        FormName = string.Empty,
-        Size = (short)Marshal.SizeOf<DevMode>()
+        Size = DevModeSize
     };
 
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    [DllImport("user32.dll", EntryPoint = "EnumDisplaySettingsW", CharSet = CharSet.Unicode)]
+    [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool EnumDisplaySettings(string? deviceName, int modeNumber, ref DevMode devMode);
 
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    [DllImport("user32.dll", EntryPoint = "ChangeDisplaySettingsExW", CharSet = CharSet.Unicode)]
     private static extern int ChangeDisplaySettingsEx(
         string? deviceName,
         ref DevMode devMode,
@@ -82,11 +86,16 @@ internal static class DisplayController
         int flags,
         IntPtr parameters);
 
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    private struct DevMode
+    [InlineArray(32)]
+    internal struct WideCharBuffer32
     {
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
-        public string DeviceName;
+        private ushort _element0;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct DevMode
+    {
+        public WideCharBuffer32 DeviceName;
         public short SpecVersion;
         public short DriverVersion;
         public short Size;
@@ -101,9 +110,7 @@ internal static class DisplayController
         public short YResolution;
         public short TtOption;
         public short Collate;
-
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
-        public string FormName;
+        public WideCharBuffer32 FormName;
         public short LogPixels;
         public int BitsPerPel;
         public int PelsWidth;
