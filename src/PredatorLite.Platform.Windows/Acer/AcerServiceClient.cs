@@ -20,6 +20,7 @@ public enum AcerServiceAuthMode
 
 public sealed class AcerServiceClient : IAsyncDisposable
 {
+    internal const int InitialReadBufferBytes = 8 * 1024;
     private const int MaxResponseBytes = 256 * 1024;
     private const int MaxUnsolicitedEventsPerRequest = 64;
     private const int MaxLoggedRawLength = 160;
@@ -43,6 +44,8 @@ public sealed class AcerServiceClient : IAsyncDisposable
     private readonly Queue<string> _pendingMessages = new();
 
     private byte[]? _activeAesKey;
+    private Aes? _aes;
+    private int _aesInstanceCreationCount;
     private bool _aesConfirmed;
     private TcpClient? _client;
     private NetworkStream? _stream;
@@ -89,6 +92,21 @@ public sealed class AcerServiceClient : IAsyncDisposable
         _host = host;
         _port = port;
         _activeAesKey = aesConfig.GetAesKeyCopy();
+        if (_activeAesKey is not null)
+        {
+            try
+            {
+                _aes = AcerPacketCodec.CreateAes(_activeAesKey);
+                _aesInstanceCreationCount = 1;
+            }
+            catch
+            {
+                CryptographicOperations.ZeroMemory(_activeAesKey);
+                _activeAesKey = null;
+                throw;
+            }
+        }
+
         _usingAes = _activeAesKey is not null;
         _modelProvider = modelProvider ?? AcerAgentAuth.ReadModelName;
         _clockProvider = clockProvider ?? (() => DateTimeOffset.Now);
@@ -101,6 +119,12 @@ public sealed class AcerServiceClient : IAsyncDisposable
     public bool UsingAes => Volatile.Read(ref _usingAes);
 
     public string? LastRejectionRaw => Volatile.Read(ref _lastRejectionRaw);
+
+    internal int ReadBufferCapacity => Volatile.Read(ref _readBuffer)?.Length ?? 0;
+
+    internal int AesInstanceCreationCount => Volatile.Read(ref _aesInstanceCreationCount);
+
+    internal bool HasActiveAesInstance => Volatile.Read(ref _aes) is not null;
 
     public Task<AcerResponse> QueryAsync(
         string function,
@@ -294,6 +318,8 @@ public sealed class AcerServiceClient : IAsyncDisposable
         {
             _disposed = true;
             ResetConnection();
+            _aes?.Dispose();
+            _aes = null;
             if (_activeAesKey is not null)
             {
                 CryptographicOperations.ZeroMemory(_activeAesKey);
@@ -591,9 +617,11 @@ public sealed class AcerServiceClient : IAsyncDisposable
         CancellationToken cancellationToken)
     {
         byte[]? previousKey = _activeAesKey;
+        Aes? previousAes = _aes;
         bool previousUsingAes = UsingAes;
         ResetConnection();
         _activeAesKey = null;
+        _aes = null;
         Volatile.Write(ref _usingAes, false);
 
         try
@@ -608,6 +636,7 @@ public sealed class AcerServiceClient : IAsyncDisposable
             if (plaintextResponse.IsSuccess || latchOnAnyValidResponse)
             {
                 _aesConfirmed = false;
+                previousAes?.Dispose();
                 if (previousKey is not null)
                 {
                     CryptographicOperations.ZeroMemory(previousKey);
@@ -619,6 +648,7 @@ public sealed class AcerServiceClient : IAsyncDisposable
 
             ResetConnection();
             _activeAesKey = previousKey;
+            _aes = previousAes;
             Volatile.Write(ref _usingAes, previousUsingAes);
             return null;
         }
@@ -626,6 +656,7 @@ public sealed class AcerServiceClient : IAsyncDisposable
         {
             ResetConnection();
             _activeAesKey = previousKey;
+            _aes = previousAes;
             Volatile.Write(ref _usingAes, previousUsingAes);
             throw;
         }
@@ -634,8 +665,17 @@ public sealed class AcerServiceClient : IAsyncDisposable
         {
             ResetConnection();
             _activeAesKey = previousKey;
+            _aes = previousAes;
             Volatile.Write(ref _usingAes, previousUsingAes);
             return null;
+        }
+        catch
+        {
+            ResetConnection();
+            _activeAesKey = previousKey;
+            _aes = previousAes;
+            Volatile.Write(ref _usingAes, previousUsingAes);
+            throw;
         }
     }
 
@@ -766,7 +806,7 @@ public sealed class AcerServiceClient : IAsyncDisposable
 
         _client = client;
         _stream = client.GetStream();
-        _readBuffer ??= new byte[MaxResponseBytes];
+        _readBuffer ??= new byte[InitialReadBufferBytes];
         _readOffset = 0;
         _readCount = 0;
         _pendingMessages.Clear();
@@ -783,7 +823,7 @@ public sealed class AcerServiceClient : IAsyncDisposable
     {
         NetworkStream stream = _stream
             ?? throw new IOException("AcerService connection is not open.");
-        byte[] packet = AcerPacketCodec.Encode(packetId, requestJson, _activeAesKey);
+        byte[] packet = AcerPacketCodec.EncodeWithAes(packetId, requestJson, _aes);
 
         using CancellationTokenSource timeoutCts =
             CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -836,18 +876,13 @@ public sealed class AcerServiceClient : IAsyncDisposable
             return _pendingMessages.Dequeue();
         }
 
-        byte[] buffer = _readBuffer ??= new byte[MaxResponseBytes];
+        byte[] buffer = _readBuffer ??= new byte[InitialReadBufferBytes];
         while (true)
         {
             ExtractBufferedMessages();
             if (_pendingMessages.Count > 0)
             {
                 return _pendingMessages.Dequeue();
-            }
-
-            if (_readCount >= buffer.Length)
-            {
-                throw new InvalidDataException("AcerService response exceeded the maximum allowed size.");
             }
 
             if (_readOffset > 0)
@@ -858,6 +893,29 @@ public sealed class AcerServiceClient : IAsyncDisposable
                 }
 
                 _readOffset = 0;
+            }
+
+            if (_readCount >= buffer.Length)
+            {
+                if (buffer.Length >= MaxResponseBytes)
+                {
+                    throw new InvalidDataException("AcerService response exceeded the maximum allowed size.");
+                }
+
+                int nextSize = Math.Min(buffer.Length * 2, MaxResponseBytes);
+                byte[] grown = new byte[nextSize];
+                if (_readCount > 0)
+                {
+                    Buffer.BlockCopy(buffer, 0, grown, 0, _readCount);
+                }
+
+                if (_activeAesKey is not null)
+                {
+                    CryptographicOperations.ZeroMemory(buffer);
+                }
+
+                buffer = grown;
+                _readBuffer = grown;
             }
 
             int read;
@@ -900,13 +958,13 @@ public sealed class AcerServiceClient : IAsyncDisposable
 
     private void ExtractBufferedMessages()
     {
-        if (_activeAesKey is null)
+        if (_aes is null)
         {
             ExtractPlaintextMessages();
         }
         else
         {
-            ExtractAesMessages(_activeAesKey);
+            ExtractAesMessages(_aes);
         }
     }
 
@@ -955,7 +1013,7 @@ public sealed class AcerServiceClient : IAsyncDisposable
         }
     }
 
-    private void ExtractAesMessages(byte[] aesKey)
+    private void ExtractAesMessages(Aes aes)
     {
         byte[] buffer = _readBuffer!;
         while (_readCount > 0)
@@ -976,7 +1034,7 @@ public sealed class AcerServiceClient : IAsyncDisposable
             int nextFrameOffset = FindNextAcerHeader(payload);
             if (nextFrameOffset >= 16 &&
                 nextFrameOffset % 16 == 0 &&
-                TryDecryptAndEnqueueMessages(payload[..nextFrameOffset], aesKey))
+                TryDecryptAndEnqueueMessages(payload[..nextFrameOffset], aes))
             {
                 ConsumeReadBytes(payloadOffset + nextFrameOffset);
                 continue;
@@ -984,7 +1042,7 @@ public sealed class AcerServiceClient : IAsyncDisposable
 
             if (payload.Length >= 16 &&
                 payload.Length % 16 == 0 &&
-                TryDecryptAndEnqueueMessages(payload, aesKey))
+                TryDecryptAndEnqueueMessages(payload, aes))
             {
                 ConsumeReadBytes(span.Length);
                 continue;
@@ -1000,13 +1058,11 @@ public sealed class AcerServiceClient : IAsyncDisposable
         }
     }
 
-    private bool TryDecryptAndEnqueueMessages(ReadOnlySpan<byte> ciphertext, byte[] aesKey)
+    private bool TryDecryptAndEnqueueMessages(ReadOnlySpan<byte> ciphertext, Aes aes)
     {
         byte[] plaintext = ArrayPool<byte>.Shared.Rent(ciphertext.Length);
         try
         {
-            using Aes aes = Aes.Create();
-            aes.Key = aesKey;
             if (!aes.TryDecryptEcb(
                 ciphertext,
                 plaintext,
@@ -1095,13 +1151,22 @@ public sealed class AcerServiceClient : IAsyncDisposable
             IsValidJsonObject(trimmed[..(endIndex + 1)]);
     }
 
-    private static bool IsValidJsonObject(ReadOnlySpan<byte> utf8Bytes)
+    internal static bool IsValidJsonObject(ReadOnlySpan<byte> utf8Bytes)
     {
         try
         {
             Utf8JsonReader reader = new(utf8Bytes);
-            using JsonDocument document = JsonDocument.ParseValue(ref reader);
-            return document.RootElement.ValueKind == JsonValueKind.Object;
+            if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject)
+            {
+                return false;
+            }
+
+            if (!reader.TrySkip())
+            {
+                return false;
+            }
+
+            return !reader.Read() && reader.BytesConsumed == utf8Bytes.Length;
         }
         catch (JsonException)
         {
@@ -1333,6 +1398,19 @@ public sealed class AcerServiceClient : IAsyncDisposable
         _pendingMessages.Clear();
         _readOffset = 0;
         _readCount = 0;
+        if (_readBuffer is not null)
+        {
+            if (_activeAesKey is not null)
+            {
+                CryptographicOperations.ZeroMemory(_readBuffer);
+            }
+
+            if (_readBuffer.Length > InitialReadBufferBytes || _disposed)
+            {
+                _readBuffer = null;
+            }
+        }
+
         _sessionAuthenticated = false;
         _authExpiresAt = DateTimeOffset.MinValue;
 

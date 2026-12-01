@@ -21,6 +21,16 @@ public sealed class PredatorPlatform : IPredatorPlatform
     private static readonly TimeSpan ServiceStateRefreshInterval = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan HardwareMonitorReadTimeout = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan HardwareMonitorShutdownTimeout = TimeSpan.FromSeconds(2);
+    private static readonly (DeviceSettingId Id, string Function, bool Writable)[] ServiceDeviceSettings =
+    [
+        (DeviceSettingId.WindowsKey, AcerProtocol.WindowsKey, true),
+        (DeviceSettingId.StickyKeys, AcerProtocol.StickyKeys, true),
+        (DeviceSettingId.BootSound, AcerProtocol.BootSound, true),
+        (DeviceSettingId.LcdOverdrive, AcerProtocol.LcdOverdrive, true),
+        (DeviceSettingId.PanelDynamicRefresh, AcerProtocol.PanelDfrMode, true),
+        (DeviceSettingId.SoundMode, AcerProtocol.SoundMode, true),
+        (DeviceSettingId.BatteryBoost, AcerProtocol.BatteryBoost, false)
+    ];
 
     private readonly AcerServiceClient _service;
     private readonly AcerSystemMonitorClient _systemMonitor;
@@ -32,6 +42,7 @@ public sealed class PredatorPlatform : IPredatorPlatform
     private readonly Func<(bool? IsOnAcPower, int? BatteryPercent)> _powerStatusReader;
     private readonly Func<IReadOnlyList<int>> _refreshRatesReader;
     private readonly Func<int?> _currentRefreshRateReader;
+    private readonly Func<CancellationToken, Task<bool?>> _keyboardTimeoutReader;
     private readonly bool _skipWmiProbes;
     private readonly bool _skipBatteryWmiProbe;
     private readonly TimeSpan _backendRetryTimeout;
@@ -46,6 +57,8 @@ public sealed class PredatorPlatform : IPredatorPlatform
     private PlatformStartupState? _startupState;
     private AcerMonitorTelemetry? _initialAcerTelemetry;
     private AcerAgentCapabilities _agentCapabilities = AcerAgentCapabilities.Empty;
+    private AcerKeyboardInfo? _diagnosticsKeyboardInfo;
+    private bool _keyboardInfoProbed;
     private WmiClassProbeResult? _cachedBatteryWmiProbe;
     private IReadOnlyList<WmiClassProbeResult> _cachedWmiProbes = [];
     private IReadOnlyList<string> _cachedDiscoveredWmiClasses = [];
@@ -94,7 +107,8 @@ public sealed class PredatorPlatform : IPredatorPlatform
         Func<int?>? currentRefreshRateReader = null,
         bool skipWmiProbes = false,
         bool skipBatteryWmiProbe = false,
-        TimeSpan? backendRetryTimeout = null)
+        TimeSpan? backendRetryTimeout = null,
+        Func<CancellationToken, Task<bool?>>? keyboardTimeoutReader = null)
     {
         ArgumentNullException.ThrowIfNull(logger);
         ArgumentNullException.ThrowIfNull(service);
@@ -112,6 +126,7 @@ public sealed class PredatorPlatform : IPredatorPlatform
         _powerStatusReader = powerStatusReader ?? PowerStatusReader.Read;
         _refreshRatesReader = refreshRatesReader ?? DisplayController.GetSupportedRefreshRates;
         _currentRefreshRateReader = currentRefreshRateReader ?? DisplayController.GetCurrentRefreshRate;
+        _keyboardTimeoutReader = keyboardTimeoutReader ?? _wmi.ReadKeyboardTimeoutAsync;
         _skipWmiProbes = skipWmiProbes;
         _skipBatteryWmiProbe = skipBatteryWmiProbe;
         _backendRetryTimeout = backendRetryTimeout ?? DefaultBackendRetryTimeout;
@@ -898,9 +913,19 @@ public sealed class PredatorPlatform : IPredatorPlatform
             return blocked;
         }
 
-        IReadOnlyDictionary<DeviceSettingId, DeviceSettingState> states =
-            await ReadDeviceSettingsAsync(cancellationToken).ConfigureAwait(false);
-        if (!states.TryGetValue(setting, out DeviceSettingState? state) || !state.IsSupported || !state.IsWritable)
+        DeviceSettingState? state = null;
+        if (_capabilities?.DeviceSettings.TryGetValue(setting, out DeviceSettingState? cachedState) == true)
+        {
+            state = cachedState;
+        }
+        else
+        {
+            IReadOnlyDictionary<DeviceSettingId, DeviceSettingState> states =
+                await ReadDeviceSettingsAsync(cancellationToken).ConfigureAwait(false);
+            states.TryGetValue(setting, out state);
+        }
+
+        if (state is null || !state.IsSupported || !state.IsWritable)
         {
             return ApplyResult.Unsupported($"{setting} is not writable on this device.");
         }
@@ -912,10 +937,11 @@ public sealed class PredatorPlatform : IPredatorPlatform
                 bool applied = await _wmi.SetKeyboardTimeoutAsync(enabled, cancellationToken)
                     .ConfigureAwait(false);
                 bool? readBack = applied
-                    ? await _wmi.ReadKeyboardTimeoutAsync(cancellationToken).ConfigureAwait(false)
+                    ? await _keyboardTimeoutReader(cancellationToken).ConfigureAwait(false)
                     : null;
                 if (readBack == enabled)
                 {
+                    UpdateCachedDeviceSetting(setting, enabled);
                     return ApplyResult.Success($"{setting} changed.");
                 }
             }
@@ -926,6 +952,7 @@ public sealed class PredatorPlatform : IPredatorPlatform
                     .ConfigureAwait(false);
                 if (appliedViaService)
                 {
+                    UpdateCachedDeviceSetting(setting, enabled);
                     return ApplyResult.Success($"{setting} changed.");
                 }
             }
@@ -954,6 +981,7 @@ public sealed class PredatorPlatform : IPredatorPlatform
                     enabled ? 1 : 0,
                     cancellationToken).ConfigureAwait(false))
             {
+                UpdateCachedDeviceSetting(setting, enabled);
                 return ApplyResult.Success($"{setting} changed.");
             }
 
@@ -961,6 +989,7 @@ public sealed class PredatorPlatform : IPredatorPlatform
                 !_skipWmiProbes &&
                 await _wmi.SetLcdOverdriveAsync(enabled, cancellationToken).ConfigureAwait(false))
             {
+                UpdateCachedDeviceSetting(setting, enabled);
                 return ApplyResult.Success("LCD overdrive changed through WMI.");
             }
 
@@ -1034,6 +1063,7 @@ public sealed class PredatorPlatform : IPredatorPlatform
         CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        Task keyboardInfoTask = EnsureDiagnosticsKeyboardInfoAsync(cancellationToken);
         IReadOnlyList<WmiClassProbeResult> wmiProbes = _cachedWmiProbes;
         IReadOnlyList<string> discoveredWmiClasses = _cachedDiscoveredWmiClasses;
         if (wmiProbes.Count == 0)
@@ -1072,6 +1102,7 @@ public sealed class PredatorPlatform : IPredatorPlatform
             _cachedDiscoveredWmiClasses = discoveredWmiClasses;
         }
 
+        await keyboardInfoTask.ConfigureAwait(false);
         AcerServiceProbeDiagnostics serviceProbe = BuildAcerServiceProbeDiagnostics();
         return await Task.Run(
             () => ControlInterfaceDiagnosticsCollector.Read(
@@ -1324,11 +1355,8 @@ public sealed class PredatorPlatform : IPredatorPlatform
         string? version = null;
         IReadOnlyList<OperatingMode> supportedOperatingModes = [];
         IReadOnlyList<AcerFanDescriptor> supportedFans = [];
-        bool? supportGpuModeFlag = null;
         int? gpuModeCapabilityMask = null;
-        bool? supportLcdOverdrive = null;
         IReadOnlyList<int> supportedAudioModes = [];
-        AcerKeyboardInfo? keyboardInfo = null;
         IReadOnlyList<AcerConnectedDeviceInfo> connectedDevices = [];
         bool connectedDevicesProbed = false;
         AcerResponse? fan = null;
@@ -1390,15 +1418,6 @@ public sealed class PredatorPlatform : IPredatorPlatform
                 supportedFans = parsedFans;
             }
 
-            AcerResponse? gpuSupportResponse = await TryInitializeAsync(
-                AcerProtocol.SupportGpuMode,
-                OptionalCapabilityProbeTimeoutMs,
-                cancellationToken).ConfigureAwait(false);
-            if (AcerControlStateParser.TryReadSupportFlag(gpuSupportResponse, out bool parsedGpuFlag))
-            {
-                supportGpuModeFlag = parsedGpuFlag;
-            }
-
             AcerResponse? gpuMaskResponse = await TryInitializeAsync(
                 AcerProtocol.SupportGpuModeCapability,
                 OptionalCapabilityProbeTimeoutMs,
@@ -1408,15 +1427,9 @@ public sealed class PredatorPlatform : IPredatorPlatform
                 gpuModeCapabilityMask = parsedMask;
             }
 
-            AcerResponse? overdriveCapResponse = await TryInitializeAsync(
-                AcerProtocol.SupportLcdOverdrive,
-                OptionalCapabilityProbeTimeoutMs,
-                cancellationToken).ConfigureAwait(false);
-            if (AcerControlStateParser.TryReadSupportFlag(overdriveCapResponse, out bool parsedOverdrive))
-            {
-                supportLcdOverdrive = parsedOverdrive;
-            }
-
+            // Keep SUPPORT_AUDIO_MODE, GET_CONNECTED_DEVICE, and trailing VERSION in ProbeAsync to
+            // preserve the documented single-attempt optional probe and session-ordering contracts.
+            // Diagnostics-only SUPPORT_KEYBOARD_INFO is deferred to GetControlInterfaceDiagnosticsAsync.
             AcerResponse? audioCapResponse = await TryInitializeAsync(
                 AcerProtocol.SupportAudioMode,
                 OptionalCapabilityProbeTimeoutMs,
@@ -1426,17 +1439,6 @@ public sealed class PredatorPlatform : IPredatorPlatform
                     out IReadOnlyList<int> parsedAudioModes))
             {
                 supportedAudioModes = parsedAudioModes;
-            }
-
-            AcerResponse? keyboardCapResponse = await TryInitializeAsync(
-                AcerProtocol.SupportKeyboardInfo,
-                OptionalCapabilityProbeTimeoutMs,
-                cancellationToken).ConfigureAwait(false);
-            if (AcerControlStateParser.TryReadKeyboardInfo(
-                    keyboardCapResponse,
-                    out AcerKeyboardInfo? parsedKeyboardInfo))
-            {
-                keyboardInfo = parsedKeyboardInfo;
             }
 
             AcerResponse? connectedDevicesResponse = await TryQueryConnectedDevicesAsync(
@@ -1480,11 +1482,11 @@ public sealed class PredatorPlatform : IPredatorPlatform
             Version: version,
             SupportedOperatingModes: supportedOperatingModes,
             SupportedFans: supportedFans,
-            SupportGpuModeFlag: supportGpuModeFlag,
+            SupportGpuModeFlag: null,
             GpuModeCapabilityMask: gpuModeCapabilityMask,
-            SupportLcdOverdrive: supportLcdOverdrive,
+            SupportLcdOverdrive: null,
             SupportedAudioModes: supportedAudioModes,
-            KeyboardInfo: keyboardInfo,
+            KeyboardInfo: null,
             ConnectedDevices: connectedDevices,
             LogoDeviceSupported: logoDeviceSupported);
 
@@ -1544,6 +1546,7 @@ public sealed class PredatorPlatform : IPredatorPlatform
                 CultureInfo.InvariantCulture,
                 $"{fan.FanName} ({fan.FanIndex})"))
             .ToArray();
+        AcerKeyboardInfo? keyboardInfo = Volatile.Read(ref _diagnosticsKeyboardInfo) ?? _agentCapabilities.KeyboardInfo;
         return new AcerServiceProbeDiagnostics(
             Port46933Listening: _service.IsPortListening(),
             AuthMode: _service.CurrentAuthMode.ToString(),
@@ -1554,11 +1557,49 @@ public sealed class PredatorPlatform : IPredatorPlatform
             SupportedOperatingModes: _agentCapabilities.SupportedOperatingModes,
             SupportedFans: supportedFans,
             GpuModeCapabilityMask: _agentCapabilities.GpuModeCapabilityMask,
-            KeyboardLedType: _agentCapabilities.KeyboardInfo?.KeyboardLedType,
+            KeyboardLedType: keyboardInfo?.KeyboardLedType,
             LogoDeviceSupported: _agentCapabilities.LogoDeviceSupported,
             ConnectedDeviceCount: _connectedDevicesProbed
                 ? _agentCapabilities.ConnectedDevices.Count
                 : null);
+    }
+
+    private async Task EnsureDiagnosticsKeyboardInfoAsync(CancellationToken cancellationToken)
+    {
+        if (!_serviceReachable || Volatile.Read(ref _keyboardInfoProbed))
+        {
+            return;
+        }
+
+        AcerResponse? keyboardCapResponse = await TryInitializeAsync(
+            AcerProtocol.SupportKeyboardInfo,
+            OptionalCapabilityProbeTimeoutMs,
+            cancellationToken).ConfigureAwait(false);
+        if (AcerControlStateParser.TryReadKeyboardInfo(
+                keyboardCapResponse,
+                out AcerKeyboardInfo? parsedKeyboardInfo))
+        {
+            Volatile.Write(ref _diagnosticsKeyboardInfo, parsedKeyboardInfo);
+        }
+
+        Volatile.Write(ref _keyboardInfoProbed, true);
+    }
+
+    private void UpdateCachedDeviceSetting(DeviceSettingId setting, bool enabled)
+    {
+        DeviceCapabilities? capabilities = _capabilities;
+        if (capabilities is null ||
+            !capabilities.DeviceSettings.TryGetValue(setting, out DeviceSettingState? existing) ||
+            existing.Enabled == enabled)
+        {
+            return;
+        }
+
+        Dictionary<DeviceSettingId, DeviceSettingState> updated = new(capabilities.DeviceSettings)
+        {
+            [setting] = existing with { Enabled = enabled }
+        };
+        _capabilities = capabilities with { DeviceSettings = updated };
     }
 
     private static DeviceCapabilities CreateCapabilities(
@@ -1742,16 +1783,11 @@ public sealed class PredatorPlatform : IPredatorPlatform
     {
         Dictionary<DeviceSettingId, DeviceSettingState> states = [];
         bool writesAuthorized = HasControl(profile, HardwareControlCapabilities.DeviceSettings);
-        foreach ((DeviceSettingId id, string function, bool writable) in new[]
-        {
-            (DeviceSettingId.WindowsKey, AcerProtocol.WindowsKey, true),
-            (DeviceSettingId.StickyKeys, AcerProtocol.StickyKeys, true),
-            (DeviceSettingId.BootSound, AcerProtocol.BootSound, true),
-            (DeviceSettingId.LcdOverdrive, AcerProtocol.LcdOverdrive, true),
-            (DeviceSettingId.PanelDynamicRefresh, AcerProtocol.PanelDfrMode, true),
-            (DeviceSettingId.SoundMode, AcerProtocol.SoundMode, true),
-            (DeviceSettingId.BatteryBoost, AcerProtocol.BatteryBoost, false)
-        })
+        Task<bool?> wmiKeyboardTimeoutTask = _skipWmiProbes
+            ? Task.FromResult<bool?>(null)
+            : _keyboardTimeoutReader(cancellationToken);
+
+        foreach ((DeviceSettingId id, string function, bool writable) in ServiceDeviceSettings)
         {
             if (profile?.UnsupportedDeviceSettings.Contains(id) == true)
             {
@@ -1788,9 +1824,7 @@ public sealed class PredatorPlatform : IPredatorPlatform
                 });
         }
 
-        bool? ledTimeout = _skipWmiProbes
-            ? null
-            : await _wmi.ReadKeyboardTimeoutAsync(cancellationToken).ConfigureAwait(false);
+        bool? ledTimeout = await wmiKeyboardTimeoutTask.ConfigureAwait(false);
         if (ledTimeout.HasValue)
         {
             _keyboardTimeoutUsesService = false;

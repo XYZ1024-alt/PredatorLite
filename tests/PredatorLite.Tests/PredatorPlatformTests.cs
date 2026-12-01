@@ -745,6 +745,261 @@ public sealed class PredatorPlatformTests
             $"Expected single-attempt 500ms timeouts for silent SUPPORT_* and GET_CONNECTED_DEVICE; elapsed={silentStopwatch.Elapsed}.");
     }
 
+    [Fact]
+    public async Task SetDeviceSettingUsesCachedCapabilitiesAndFallsBackWhenUncached()
+    {
+        int windowsKeyStatus = 1;
+        ConcurrentQueue<(uint PacketId, string Function)> requests = new();
+        bool recordRequests = false;
+
+        await using TestAcerAgentServer server = new((packetId, function, parameter, _, _) =>
+        {
+            if (Volatile.Read(ref recordRequests))
+            {
+                requests.Enqueue((packetId, function));
+            }
+
+            if (packetId == AcerProtocol.QueryPacket)
+            {
+                return function switch
+                {
+                    AcerProtocol.OperatingMode =>
+                        new ServerReply("""{"request":"OPERATING_MODE","result":"0","data":{"mode":1}}"""),
+                    AcerProtocol.WindowsKey =>
+                        new ServerReply($$"""{"request":"WIN_KEY","result":"0","data":{"status":{{windowsKeyStatus}} } }"""),
+                    AcerProtocol.BatteryBoost =>
+                        new ServerReply("""{"request":"BATTERY_BOOST","result":"0","data":{"status":1}}"""),
+                    _ => new ServerReply($$"""{"request":"{{function}}","result":"2"}""")
+                };
+            }
+
+            if (packetId == AcerProtocol.SetPacket &&
+                string.Equals(function, AcerProtocol.WindowsKey, StringComparison.OrdinalIgnoreCase))
+            {
+                windowsKeyStatus = parameter?["status"]?.GetValue<int>() ?? windowsKeyStatus;
+                return new ServerReply("""{"request":"WIN_KEY","result":"0"}""");
+            }
+
+            return new ServerReply($$"""{"request":"{{function}}","result":"2"}""");
+        });
+
+        StubLogger logger = new();
+        AcerCareCenterClient unavailableCareCenter = new(logger, () => new FailingCareCenterTransport());
+        AcerServiceClient cachedService = new(
+            logger,
+            "127.0.0.1",
+            server.Port,
+            AcerAesConfig.Plaintext,
+            connectTimeout: TimeSpan.FromSeconds(2),
+            requestTimeout: TimeSpan.FromSeconds(2));
+
+        await using PredatorPlatform cachedPlatform = new(
+            logger,
+            cachedService,
+            new AcerSystemMonitorClient(logger),
+            new AcerWmiClient(logger),
+            unavailableCareCenter,
+            identityReader: () => new DeviceIdentity("Acer", "Predator PHN16-71", "V1.20", "Windows 11"),
+            powerStatusReader: () => (true, 90),
+            refreshRatesReader: () => [60, 165],
+            currentRefreshRateReader: () => 165,
+            skipWmiProbes: true,
+            skipBatteryWmiProbe: true,
+            backendRetryTimeout: TimeSpan.FromMilliseconds(200));
+
+        await cachedPlatform.ProbeAsync();
+        Volatile.Write(ref recordRequests, true);
+
+        ApplyResult readOnlyResult = await cachedPlatform.SetDeviceSettingAsync(
+            DeviceSettingId.BatteryBoost,
+            enabled: false);
+        Assert.Equal(ApplyStatus.NotSupported, readOnlyResult.Status);
+        Assert.Empty(requests);
+
+        ApplyResult writeResult = await cachedPlatform.SetDeviceSettingAsync(
+            DeviceSettingId.WindowsKey,
+            enabled: false);
+        Assert.True(writeResult.IsSuccess);
+        Assert.Equal(0, windowsKeyStatus);
+        (uint PacketId, string Function)[] cachedRequests = [.. requests];
+        Assert.Equal(2, cachedRequests.Length);
+        Assert.Equal((AcerProtocol.SetPacket, AcerProtocol.WindowsKey), cachedRequests[0]);
+        Assert.Equal((AcerProtocol.QueryPacket, AcerProtocol.WindowsKey), cachedRequests[1]);
+
+        // Uncached path (after ProbeStartupAsync only) falls back to ReadDeviceSettingsAsync first.
+        Volatile.Write(ref recordRequests, false);
+        requests.Clear();
+        windowsKeyStatus = 1;
+        AcerServiceClient uncachedService = new(
+            logger,
+            "127.0.0.1",
+            server.Port,
+            AcerAesConfig.Plaintext,
+            connectTimeout: TimeSpan.FromSeconds(2),
+            requestTimeout: TimeSpan.FromSeconds(2));
+
+        await using PredatorPlatform uncachedPlatform = new(
+            logger,
+            uncachedService,
+            new AcerSystemMonitorClient(logger),
+            new AcerWmiClient(logger),
+            unavailableCareCenter,
+            identityReader: () => new DeviceIdentity("Acer", "Predator PHN16-71", "V1.20", "Windows 11"),
+            powerStatusReader: () => (true, 90),
+            refreshRatesReader: () => [60, 165],
+            currentRefreshRateReader: () => 165,
+            skipWmiProbes: true,
+            skipBatteryWmiProbe: true,
+            backendRetryTimeout: TimeSpan.FromMilliseconds(200));
+
+        await uncachedPlatform.ProbeStartupAsync();
+        Volatile.Write(ref recordRequests, true);
+
+        ApplyResult fallbackWriteResult = await uncachedPlatform.SetDeviceSettingAsync(
+            DeviceSettingId.WindowsKey,
+            enabled: false);
+        Assert.True(fallbackWriteResult.IsSuccess);
+        Assert.Equal(0, windowsKeyStatus);
+        (uint PacketId, string Function)[] fallbackRequests = [.. requests];
+        Assert.Contains(fallbackRequests, item =>
+            item.PacketId == AcerProtocol.QueryPacket &&
+            string.Equals(item.Function, AcerProtocol.StickyKeys, StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(fallbackRequests, item =>
+            item.PacketId == AcerProtocol.SetPacket &&
+            string.Equals(item.Function, AcerProtocol.WindowsKey, StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public async Task QueryDeviceSettingsRunsWmiKeyboardTimeoutInParallelWithTcpQueries()
+    {
+        TaskCompletionSource wmiStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource tcpSawWmiRunning = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        await using TestAcerAgentServer server = new((packetId, function, _, _, _) =>
+        {
+            if (packetId == AcerProtocol.QueryPacket &&
+                string.Equals(function, AcerProtocol.WindowsKey, StringComparison.OrdinalIgnoreCase))
+            {
+                bool startedInParallel = wmiStarted.Task.Wait(TimeSpan.FromSeconds(2));
+                Assert.True(startedInParallel, "Expected WMI keyboard timeout query to run in parallel with TCP queries.");
+                tcpSawWmiRunning.TrySetResult();
+            }
+
+            return packetId == AcerProtocol.QueryPacket &&
+                string.Equals(function, AcerProtocol.OperatingMode, StringComparison.OrdinalIgnoreCase)
+                ? new ServerReply("""{"request":"OPERATING_MODE","result":"0","data":{"mode":1}}""")
+                : new ServerReply($$$"""{"request":"{{{function}}}","result":"0","data":{"status":1}}""");
+        });
+
+        StubLogger logger = new();
+        AcerCareCenterClient unavailableCareCenter = new(logger, () => new FailingCareCenterTransport());
+        AcerServiceClient service = new(
+            logger,
+            "127.0.0.1",
+            server.Port,
+            AcerAesConfig.Plaintext,
+            connectTimeout: TimeSpan.FromSeconds(2),
+            requestTimeout: TimeSpan.FromSeconds(3));
+
+        await using PredatorPlatform platform = new(
+            logger,
+            service,
+            new AcerSystemMonitorClient(logger),
+            new AcerWmiClient(logger),
+            unavailableCareCenter,
+            identityReader: () => new DeviceIdentity("Acer", "Predator PHN16-71", "V1.20", "Windows 11"),
+            powerStatusReader: () => (true, 90),
+            refreshRatesReader: () => [60, 165],
+            currentRefreshRateReader: () => 165,
+            skipWmiProbes: false,
+            skipBatteryWmiProbe: true,
+            backendRetryTimeout: TimeSpan.FromMilliseconds(200),
+            keyboardTimeoutReader: async cancellationToken =>
+            {
+                wmiStarted.TrySetResult();
+                await tcpSawWmiRunning.Task.WaitAsync(TimeSpan.FromSeconds(2), cancellationToken);
+                return true;
+            });
+
+        IReadOnlyDictionary<DeviceSettingId, DeviceSettingState> states =
+            await platform.ReadDeviceSettingsAsync();
+
+        Assert.True(states[DeviceSettingId.KeyboardBacklightTimeout].IsSupported);
+        Assert.Equal(true, states[DeviceSettingId.KeyboardBacklightTimeout].Enabled);
+        Assert.True(tcpSawWmiRunning.Task.IsCompletedSuccessfully);
+    }
+
+    [Fact]
+    public async Task DiagnosticsOnlyKeyboardInfoProbeIsDeferredUntilDiagnosticsAndCached()
+    {
+        ConcurrentQueue<string> receivedFunctions = new();
+
+        await using TestAcerAgentServer server = new((packetId, function, _, _, _) =>
+        {
+            receivedFunctions.Enqueue(function);
+            if (packetId == AcerProtocol.InitializationPacket)
+            {
+                return function switch
+                {
+                    AcerProtocol.SupportKeyboardInfo =>
+                        new ServerReply("""{"request":"SUPPORT_KEYBOARD_INFO","result":"0","data":{"keyboard_led_type":4}}"""),
+                    AcerProtocol.Version =>
+                        new ServerReply("""{"request":"VERSION","result":"0","data":"5.1.529"}"""),
+                    _ => new ServerReply($$"""{"request":"{{function}}","result":"2"}""")
+                };
+            }
+
+            if (packetId == AcerProtocol.QueryPacket &&
+                string.Equals(function, AcerProtocol.OperatingMode, StringComparison.OrdinalIgnoreCase))
+            {
+                return new ServerReply("""{"request":"OPERATING_MODE","result":"0","data":{"mode":1}}""");
+            }
+
+            return new ServerReply($$"""{"request":"{{function}}","result":"2"}""");
+        });
+
+        StubLogger logger = new();
+        AcerCareCenterClient unavailableCareCenter = new(logger, () => new FailingCareCenterTransport());
+        AcerServiceClient service = new(
+            logger,
+            "127.0.0.1",
+            server.Port,
+            AcerAesConfig.Plaintext,
+            connectTimeout: TimeSpan.FromSeconds(2),
+            requestTimeout: TimeSpan.FromSeconds(2));
+
+        await using PredatorPlatform platform = new(
+            logger,
+            service,
+            new AcerSystemMonitorClient(logger),
+            new AcerWmiClient(logger),
+            unavailableCareCenter,
+            identityReader: () => new DeviceIdentity("Acer", "Predator PHN16-71", "V1.20", "Windows 11"),
+            powerStatusReader: () => (true, 90),
+            refreshRatesReader: () => [60, 165],
+            currentRefreshRateReader: () => 165,
+            skipWmiProbes: true,
+            skipBatteryWmiProbe: true,
+            backendRetryTimeout: TimeSpan.FromMilliseconds(200));
+
+        await platform.ProbeAsync();
+
+        string[] probeFunctions = [.. receivedFunctions];
+        Assert.DoesNotContain(AcerProtocol.SupportKeyboardInfo, probeFunctions);
+        Assert.DoesNotContain(AcerProtocol.SupportGpuMode, probeFunctions);
+        Assert.DoesNotContain(AcerProtocol.SupportLcdOverdrive, probeFunctions);
+
+        ControlInterfaceDiagnostics firstDiagnostics = await platform.GetControlInterfaceDiagnosticsAsync();
+        ControlInterfaceDiagnostics secondDiagnostics = await platform.GetControlInterfaceDiagnosticsAsync();
+
+        Assert.Equal(4, firstDiagnostics.AcerServiceProbe.KeyboardLedType);
+        Assert.Equal(4, secondDiagnostics.AcerServiceProbe.KeyboardLedType);
+        Assert.Equal(
+            1,
+            receivedFunctions.Count(item =>
+                string.Equals(item, AcerProtocol.SupportKeyboardInfo, StringComparison.OrdinalIgnoreCase)));
+    }
+
     private static int ReserveClosedPort()
     {
         using TcpListener listener = new(IPAddress.Loopback, 0);

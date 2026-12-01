@@ -817,6 +817,172 @@ public sealed class AcerServiceClientTests
         Assert.True(subsequent.IsSuccess);
     }
 
+    [Fact]
+    public async Task ReadBufferStartsSmallGrowsLazilyForLargeResponsesAndReleasesOnReset()
+    {
+        string largePayload = new('A', 20 * 1024);
+
+        await using MockAcerServiceServer server = new(
+            async (_, packet, stream, cancellationToken) =>
+            {
+                if (packet.PacketId == AcerProtocol.ConnectedDevicePacket)
+                {
+                    try
+                    {
+                        await Task.Delay(TimeSpan.FromSeconds(5), cancellationToken);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                    }
+
+                    return false;
+                }
+
+                string reply = packet.Function switch
+                {
+                    AcerProtocol.OperatingMode =>
+                        """{"request":"OPERATING_MODE","result":"0","data":{"mode":1}}""",
+                    AcerProtocol.GetLightingEffectCapability =>
+                        $$$"""{"request":"GET_LIGHTING_EFFECT_CAPABILITY","result":"0","data":{"blob":"{{{largePayload}}}"}}""",
+                    _ =>
+                        $$$"""{"request":"{{{packet.Function}}}","result":"0","data":{}}"""
+                };
+                await WriteFramedPlainAsync(stream, packet.PacketId, reply, cancellationToken);
+                return true;
+            });
+
+        RecordingLogger logger = new();
+        await using AcerServiceClient client = new(
+            logger,
+            "127.0.0.1",
+            server.Port,
+            AcerAesConfig.Plaintext);
+
+        AcerResponse small = await client.QueryAsync(AcerProtocol.OperatingMode);
+        Assert.True(small.IsSuccess);
+        Assert.Equal(AcerServiceClient.InitialReadBufferBytes, client.ReadBufferCapacity);
+
+        AcerResponse large = await client.QueryLightingEffectsAsync();
+        Assert.True(large.IsSuccess);
+        Assert.True(client.ReadBufferCapacity >= largePayload.Length);
+        Assert.True(client.ReadBufferCapacity > AcerServiceClient.InitialReadBufferBytes);
+
+        // A timeout resets the connection and releases the oversized buffer.
+        await Assert.ThrowsAsync<TimeoutException>(() =>
+            client.QueryConnectedDevicesAsync(readTimeoutMs: 150));
+        Assert.Equal(0, client.ReadBufferCapacity);
+
+        AcerResponse afterReset = await client.QueryAsync(AcerProtocol.OperatingMode);
+        Assert.True(afterReset.IsSuccess);
+        Assert.Equal(AcerServiceClient.InitialReadBufferBytes, client.ReadBufferCapacity);
+    }
+
+    [Fact]
+    public async Task EncryptedClientReusesSingleAesInstanceAndDisposesOnFallbackAndDispose()
+    {
+        await using MockAcerServiceServer aesServer = new(
+            async (_, packet, stream, cancellationToken) =>
+            {
+                if (!packet.IsEncrypted)
+                {
+                    return false;
+                }
+
+                string reply = $$$"""{"request":"{{{packet.Function}}}","result":"0","data":{"mode":1}}""";
+                byte[] encoded = AcerPacketCodec.Encode(packet.PacketId, reply, TestAesKey);
+                await stream.WriteAsync(encoded, cancellationToken);
+                await stream.FlushAsync(cancellationToken);
+                return true;
+            },
+            serverAesKey: TestAesKey,
+            acceptPlaintext: false);
+
+        RecordingLogger logger = new();
+        AcerServiceClient aesClient = new(
+            logger,
+            "127.0.0.1",
+            aesServer.Port,
+            AcerAesConfig.CreateForKey(TestAesKey));
+
+        Assert.Equal(1, aesClient.AesInstanceCreationCount);
+        Assert.True(aesClient.HasActiveAesInstance);
+
+        for (int index = 0; index < 4; index++)
+        {
+            AcerResponse response = await aesClient.QueryAsync(AcerProtocol.OperatingMode);
+            Assert.True(response.IsSuccess);
+        }
+
+        Assert.Equal(1, aesClient.AesInstanceCreationCount);
+        Assert.True(aesClient.HasActiveAesInstance);
+
+        await aesClient.DisposeAsync();
+        Assert.False(aesClient.HasActiveAesInstance);
+        Assert.False(aesClient.UsingAes);
+
+        await using MockAcerServiceServer plaintextServer = new(
+            async (_, packet, stream, cancellationToken) =>
+            {
+                if (packet.IsEncrypted)
+                {
+                    await WriteFramedPlainAsync(
+                        stream,
+                        packet.PacketId,
+                        """{"request":"OPERATING_MODE","result":"1"}""",
+                        cancellationToken);
+                    return false;
+                }
+
+                await WriteFramedPlainAsync(
+                    stream,
+                    packet.PacketId,
+                    """{"request":"OPERATING_MODE","result":"0","data":{"mode":1}}""",
+                    cancellationToken);
+                return true;
+            },
+            serverAesKey: null,
+            acceptPlaintext: true);
+
+        await using AcerServiceClient fallbackClient = new(
+            logger,
+            "127.0.0.1",
+            plaintextServer.Port,
+            AcerAesConfig.CreateForKey(TestAesKey));
+
+        Assert.Equal(1, fallbackClient.AesInstanceCreationCount);
+        Assert.True(fallbackClient.HasActiveAesInstance);
+
+        AcerResponse fallback = await fallbackClient.QueryAsync(AcerProtocol.OperatingMode);
+        Assert.True(fallback.IsSuccess);
+        Assert.False(fallbackClient.UsingAes);
+        Assert.False(fallbackClient.HasActiveAesInstance);
+        Assert.Equal(1, fallbackClient.AesInstanceCreationCount);
+    }
+
+    [Theory]
+    [InlineData("{}", true)]
+    [InlineData("{\"request\":\"OPERATING_MODE\",\"result\":\"0\",\"data\":{\"mode\":1}}", true)]
+    [InlineData("{\"nested\":{\"arr\":[1,true,null,\"ok\"]}}  \r\n\t", true)]
+    [InlineData("", false)]
+    [InlineData("   ", false)]
+    [InlineData("[1,2,3]", false)]
+    [InlineData("\"string\"", false)]
+    [InlineData("123", false)]
+    [InlineData("{\"truncated\":1", false)]
+    [InlineData("{}{}", false)]
+    [InlineData("{} 123", false)]
+    [InlineData("{} trailing", false)]
+    [InlineData("{}\0", false)]
+    [InlineData("{\"broken\":}", false)]
+    public void IsValidJsonObjectValidatesObjectsWithoutAcceptingTrailingTokens(
+        string json,
+        bool expected)
+    {
+        byte[] bytes = Encoding.UTF8.GetBytes(json);
+
+        Assert.Equal(expected, AcerServiceClient.IsValidJsonObject(bytes));
+    }
+
     private static async Task WriteFramedPlainAsync(
         NetworkStream stream,
         uint packetId,

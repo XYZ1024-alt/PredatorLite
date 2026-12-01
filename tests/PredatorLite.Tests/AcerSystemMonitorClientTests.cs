@@ -1,5 +1,8 @@
+using System.Net;
+using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
+using PredatorLite.Core.Abstractions;
 using PredatorLite.Platform.Windows.Acer;
 
 namespace PredatorLite.Tests;
@@ -138,5 +141,169 @@ public sealed class AcerSystemMonitorClientTests
         Assert.Equal(72, telemetry.CpuTemperatureC);
         Assert.Equal(57, telemetry.GpuTemperatureC);
         Assert.False(truncated);
+    }
+
+    [Theory]
+    [InlineData(0, false, false)]
+    [InlineData(8, false, false)]
+    [InlineData(15, false, false)]
+    [InlineData(16, false, true)]
+    [InlineData(17, false, false)]
+    [InlineData(32, false, true)]
+    [InlineData(8, true, false)]
+    [InlineData(16, true, false)]
+    [InlineData(23, true, false)]
+    [InlineData(24, true, true)]
+    [InlineData(25, true, false)]
+    [InlineData(40, true, true)]
+    public void HasCompleteAesPayloadLengthChecksBlockAlignment(
+        int totalLength,
+        bool withAcerHeader,
+        bool expected)
+    {
+        byte[] packet = new byte[totalLength];
+        if (withAcerHeader && totalLength >= 4)
+        {
+            "ACER"u8.CopyTo(packet);
+        }
+
+        Assert.Equal(expected, AcerSystemMonitorClient.HasCompleteAesPayloadLength(packet));
+    }
+
+    [Fact]
+    public async Task EncryptedMonitorClientReusesSingleAesInstanceAcrossFragmentedPollsAndDisposes()
+    {
+        byte[] key = Encoding.ASCII.GetBytes("A6052DC8A6E44210");
+        const string responseJson = """
+            {
+              "result": 0,
+              "request": "GET_MONITOR_DATA",
+              "data": {
+                "CPU_TEMPERATURE": 72,
+                "GPU1_TEMPERATURE": 57
+              }
+            }
+            """;
+        byte[] encryptedReply = AcerPacketCodec.Encode(AcerProtocol.MonitorPacket, responseJson, key);
+        int pollCount = 0;
+
+        using TcpListener listener = new(IPAddress.Loopback, 0);
+        listener.Start();
+        int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        using CancellationTokenSource serverCts = new();
+        Task serverTask = Task.Run(async () =>
+        {
+            while (!serverCts.IsCancellationRequested)
+            {
+                TcpClient accepted;
+                try
+                {
+                    accepted = await listener.AcceptTcpClientAsync(serverCts.Token);
+                }
+                catch
+                {
+                    break;
+                }
+
+                using (accepted)
+                await using (NetworkStream stream = accepted.GetStream())
+                {
+                    byte[] requestBuffer = new byte[1024];
+                    int read = await stream.ReadAsync(requestBuffer, serverCts.Token);
+                    if (read <= 0)
+                    {
+                        continue;
+                    }
+
+                    string decodedRequest = AcerPacketCodec.Decode(requestBuffer.AsSpan(0, read), key);
+                    if (!decodedRequest.Contains(AcerProtocol.GetMonitorData, StringComparison.Ordinal))
+                    {
+                        continue;
+                    }
+
+                    int currentPoll = Interlocked.Increment(ref pollCount);
+                    if (currentPoll == 1)
+                    {
+                        // Fragment into non-16-byte-aligned chunks to exercise length pre-check.
+                        int[] chunks = [5, 6, 10];
+                        int offset = 0;
+                        foreach (int size in chunks)
+                        {
+                            await stream.WriteAsync(encryptedReply.AsMemory(offset, size), serverCts.Token);
+                            await stream.FlushAsync(serverCts.Token);
+                            offset += size;
+                            await Task.Delay(5, serverCts.Token);
+                        }
+
+                        await stream.WriteAsync(encryptedReply.AsMemory(offset), serverCts.Token);
+                        await stream.FlushAsync(serverCts.Token);
+                    }
+                    else
+                    {
+                        await stream.WriteAsync(encryptedReply, serverCts.Token);
+                        await stream.FlushAsync(serverCts.Token);
+                    }
+                }
+            }
+        }, CancellationToken.None);
+
+        try
+        {
+            NullLogger logger = new();
+            AcerSystemMonitorClient client = new(
+                logger,
+                "127.0.0.1",
+                port,
+                AcerAesConfig.CreateForKey(key),
+                connectTimeout: TimeSpan.FromSeconds(2),
+                requestTimeout: TimeSpan.FromSeconds(2));
+
+            Assert.Equal(1, client.AesInstanceCreationCount);
+            Assert.True(client.HasActiveAesInstance);
+
+            AcerMonitorTelemetry? first = await client.ReadAsync();
+            AcerMonitorTelemetry? second = await client.ReadAsync();
+
+            Assert.NotNull(first);
+            Assert.NotNull(second);
+            Assert.Equal(72, first!.CpuTemperatureC);
+            Assert.Equal(57, second!.GpuTemperatureC);
+            Assert.Equal(2, Volatile.Read(ref pollCount));
+            Assert.Equal(1, client.AesInstanceCreationCount);
+            Assert.True(client.HasActiveAesInstance);
+
+            await client.DisposeAsync();
+            Assert.False(client.HasActiveAesInstance);
+            Assert.Null(await client.ReadAsync());
+        }
+        finally
+        {
+            await serverCts.CancelAsync();
+            listener.Stop();
+            try
+            {
+                await serverTask.WaitAsync(TimeSpan.FromSeconds(2));
+            }
+            catch
+            {
+            }
+        }
+    }
+
+    private sealed class NullLogger : IAppLogger
+    {
+        public string LogDirectory => string.Empty;
+
+        public void Info(string message)
+        {
+        }
+
+        public void LogError(string message, Exception? exception = null)
+        {
+        }
+
+        public void Dispose()
+        {
+        }
     }
 }

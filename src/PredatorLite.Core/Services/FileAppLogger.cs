@@ -25,6 +25,7 @@ public sealed class FileAppLogger : IAppLogger
 
     private Task? _writerTask;
     private long _droppedEntries;
+    private int _pruneCount;
     private int _disposed;
 
     public FileAppLogger(string? directory = null)
@@ -77,6 +78,8 @@ public sealed class FileAppLogger : IAppLogger
     }
 
     public string LogDirectory { get; }
+
+    internal int PruneCount => Volatile.Read(ref _pruneCount);
 
     public void Info(string message) => Enqueue("INFO", message, null);
 
@@ -219,18 +222,42 @@ public sealed class FileAppLogger : IAppLogger
         }
     }
 
-    private void PruneLogs(string? activePath = null)
+    private PruneSnapshot PruneLogs(string? activePath = null, long activeFileLength = 0)
     {
+        Interlocked.Increment(ref _pruneCount);
         try
         {
-            FileInfo[] files = Directory
-                .EnumerateFiles(LogDirectory, "PredatorLite-*.log")
-                .Select(path => new FileInfo(path))
-                .OrderBy(file => file.LastWriteTimeUtc)
-                .ThenBy(file => file.Name, StringComparer.Ordinal)
-                .ToArray();
+            DirectoryInfo directory = new(LogDirectory);
+            FileInfo[] files = directory.GetFiles("PredatorLite-*.log");
+            Array.Sort(files, static (left, right) =>
+            {
+                int timeComparison = left.LastWriteTimeUtc.CompareTo(right.LastWriteTimeUtc);
+                return timeComparison != 0
+                    ? timeComparison
+                    : StringComparer.Ordinal.Compare(left.Name, right.Name);
+            });
+
+            string? normalizedActivePath = activePath is null ? null : Path.GetFullPath(activePath);
             int fileCount = files.Length;
-            long totalBytes = files.Sum(file => file.Length);
+            long totalBytes = 0;
+            long activeFileBytes = 0;
+            bool activePresent = false;
+            foreach (FileInfo file in files)
+            {
+                bool isActive = normalizedActivePath is not null &&
+                    string.Equals(file.FullName, normalizedActivePath, StringComparison.OrdinalIgnoreCase);
+                // Directory enumeration metadata can lag behind open-handle writes on NTFS, so
+                // include the known active writer byte count when evaluating the total budget.
+                long length = isActive ? Math.Max(file.Length, activeFileLength) : file.Length;
+                totalBytes += length;
+                if (isActive)
+                {
+                    activeFileBytes = length;
+                    activePresent = true;
+                }
+            }
+
+            bool hadDeleteFailure = false;
             foreach (FileInfo file in files)
             {
                 if (fileCount <= _maxRetainedFiles && totalBytes <= _maxTotalBytes)
@@ -238,7 +265,8 @@ public sealed class FileAppLogger : IAppLogger
                     break;
                 }
 
-                if (string.Equals(file.FullName, activePath, StringComparison.OrdinalIgnoreCase))
+                if (normalizedActivePath is not null &&
+                    string.Equals(file.FullName, normalizedActivePath, StringComparison.OrdinalIgnoreCase))
                 {
                     continue;
                 }
@@ -252,11 +280,17 @@ public sealed class FileAppLogger : IAppLogger
                 }
                 catch
                 {
+                    hadDeleteFailure = true;
                 }
             }
+
+            int otherFileCount = activePresent ? fileCount - 1 : fileCount;
+            long otherFileBytes = totalBytes - activeFileBytes;
+            return new PruneSnapshot(otherFileCount, otherFileBytes, hadDeleteFailure);
         }
         catch
         {
+            return new PruneSnapshot(0, 0, HadDeleteFailure: true);
         }
     }
 
@@ -265,7 +299,8 @@ public sealed class FileAppLogger : IAppLogger
         int minimumSequence,
         out int sequence,
         out long length,
-        out string path)
+        out string path,
+        out PruneSnapshot pruneSnapshot)
     {
         sequence = minimumSequence;
         while (true)
@@ -291,7 +326,7 @@ public sealed class FileAppLogger : IAppLogger
         {
             NewLine = "\n"
         };
-        PruneLogs(path);
+        pruneSnapshot = PruneLogs(path, length);
         return writer;
     }
 
@@ -307,6 +342,11 @@ public sealed class FileAppLogger : IAppLogger
         string Message,
         Exception? Exception);
 
+    private readonly record struct PruneSnapshot(
+        int OtherFileCount,
+        long OtherFileBytes,
+        bool HadDeleteFailure);
+
     private sealed class LogFileWriter(FileAppLogger owner) : IAsyncDisposable
     {
         private StreamWriter? _writer;
@@ -314,6 +354,9 @@ public sealed class FileAppLogger : IAppLogger
         private int _writerSequence;
         private long _writerLength;
         private string? _writerPath;
+        private int _otherFileCount;
+        private long _otherFileBytes;
+        private bool _pruneBlockedUntilRotation;
 
         public async Task WriteAsync(LogEntry entry)
         {
@@ -328,7 +371,9 @@ public sealed class FileAppLogger : IAppLogger
                     minimumSequence: 0,
                     out _writerSequence,
                     out _writerLength,
-                    out _writerPath);
+                    out _writerPath,
+                    out PruneSnapshot pruneSnapshot);
+                ApplyPruneSnapshot(pruneSnapshot);
                 _writerDate = entryDate;
             }
             else if (_writerLength > 0 && _writerLength + lineBytes > owner._maxFileBytes)
@@ -339,7 +384,9 @@ public sealed class FileAppLogger : IAppLogger
                     _writerSequence + 1,
                     out _writerSequence,
                     out _writerLength,
-                    out _writerPath);
+                    out _writerPath,
+                    out PruneSnapshot pruneSnapshot);
+                ApplyPruneSnapshot(pruneSnapshot);
                 _writerDate = entryDate;
             }
 
@@ -355,7 +402,13 @@ public sealed class FileAppLogger : IAppLogger
             }
 
             await _writer.FlushAsync().ConfigureAwait(false);
-            owner.PruneLogs(_writerPath);
+            if (_otherFileCount > 0 &&
+                !_pruneBlockedUntilRotation &&
+                (_otherFileCount + 1 > owner._maxRetainedFiles ||
+                 _otherFileBytes + _writerLength > owner._maxTotalBytes))
+            {
+                ApplyPruneSnapshot(owner.PruneLogs(_writerPath, _writerLength));
+            }
         }
 
         public async Task ResetAsync()
@@ -369,11 +422,21 @@ public sealed class FileAppLogger : IAppLogger
             _writer = null;
             _writerLength = 0;
             _writerPath = null;
+            _otherFileCount = 0;
+            _otherFileBytes = 0;
+            _pruneBlockedUntilRotation = false;
         }
 
         public async ValueTask DisposeAsync()
         {
             await ResetAsync().ConfigureAwait(false);
+        }
+
+        private void ApplyPruneSnapshot(PruneSnapshot snapshot)
+        {
+            _otherFileCount = snapshot.OtherFileCount;
+            _otherFileBytes = snapshot.OtherFileBytes;
+            _pruneBlockedUntilRotation = snapshot.HadDeleteFailure;
         }
     }
 }

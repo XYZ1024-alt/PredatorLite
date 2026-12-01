@@ -10,27 +10,88 @@ namespace PredatorLite.Platform.Windows.Acer;
 internal sealed class AcerSystemMonitorClient : IAsyncDisposable
 {
     private const int MaxResponseBytes = 64 * 1024;
-    private static readonly TimeSpan ConnectTimeout = TimeSpan.FromMilliseconds(800);
-    private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(2);
+    private const string DefaultHost = "127.0.0.1";
+    private static readonly TimeSpan DefaultConnectTimeout = TimeSpan.FromMilliseconds(800);
+    private static readonly TimeSpan DefaultRequestTimeout = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan FailureBackoff = TimeSpan.FromSeconds(10);
 
     private readonly SemaphoreSlim _requestGate = new(1, 1);
     private readonly IAppLogger _logger;
-    private readonly byte[]? _aesKey;
+    private readonly string _host;
+    private readonly int _port;
+    private readonly TimeSpan _connectTimeout;
+    private readonly TimeSpan _requestTimeout;
     private readonly byte[] _requestPacket;
 
+    private Aes? _aes;
+    private int _aesInstanceCreationCount;
     private DateTimeOffset _retryAfter = DateTimeOffset.MinValue;
     private bool _failureLogged;
+    private int _disposeStarted;
+    private bool _disposed;
 
     public AcerSystemMonitorClient(IAppLogger logger)
+        : this(
+            logger,
+            DefaultHost,
+            AcerProtocol.TelemetryPort,
+            AcerAesConfig.ReadCurrent(),
+            connectTimeout: null,
+            requestTimeout: null)
     {
-        _logger = logger;
-        _aesKey = AcerAesConfig.ReadCurrent().GetAesKeyCopy();
-        string json = JsonSerializer.Serialize(
-            new AcerMonitorRequest(AcerProtocol.GetMonitorData),
-            AcerJsonContext.Default.AcerMonitorRequest);
-        _requestPacket = AcerPacketCodec.Encode(AcerProtocol.MonitorPacket, json, _aesKey);
     }
+
+    internal AcerSystemMonitorClient(
+        IAppLogger logger,
+        string host,
+        int port,
+        AcerAesConfig aesConfig,
+        TimeSpan? connectTimeout = null,
+        TimeSpan? requestTimeout = null)
+    {
+        ArgumentNullException.ThrowIfNull(logger);
+        ArgumentException.ThrowIfNullOrWhiteSpace(host);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(port);
+        ArgumentNullException.ThrowIfNull(aesConfig);
+
+        _logger = logger;
+        _host = host;
+        _port = port;
+        _connectTimeout = connectTimeout ?? DefaultConnectTimeout;
+        _requestTimeout = requestTimeout ?? DefaultRequestTimeout;
+
+        byte[]? aesKey = aesConfig.GetAesKeyCopy();
+        try
+        {
+            if (aesKey is not null)
+            {
+                _aes = AcerPacketCodec.CreateAes(aesKey);
+                _aesInstanceCreationCount = 1;
+            }
+
+            string json = JsonSerializer.Serialize(
+                new AcerMonitorRequest(AcerProtocol.GetMonitorData),
+                AcerJsonContext.Default.AcerMonitorRequest);
+            _requestPacket = AcerPacketCodec.EncodeWithAes(AcerProtocol.MonitorPacket, json, _aes);
+        }
+        catch
+        {
+            _aes?.Dispose();
+            _aes = null;
+            throw;
+        }
+        finally
+        {
+            if (aesKey is not null)
+            {
+                CryptographicOperations.ZeroMemory(aesKey);
+            }
+        }
+    }
+
+    internal int AesInstanceCreationCount => Volatile.Read(ref _aesInstanceCreationCount);
+
+    internal bool HasActiveAesInstance => Volatile.Read(ref _aes) is not null;
 
     public async Task<bool> IsAvailableAsync(CancellationToken cancellationToken = default)
     {
@@ -40,10 +101,23 @@ internal sealed class AcerSystemMonitorClient : IAsyncDisposable
 
     public async Task<AcerMonitorTelemetry?> ReadAsync(CancellationToken cancellationToken = default)
     {
-        await _requestGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        if (Volatile.Read(ref _disposeStarted) != 0)
+        {
+            return null;
+        }
+
         try
         {
-            if (DateTimeOffset.UtcNow < _retryAfter)
+            await _requestGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (ObjectDisposedException) when (Volatile.Read(ref _disposeStarted) != 0)
+        {
+            return null;
+        }
+
+        try
+        {
+            if (_disposed || DateTimeOffset.UtcNow < _retryAfter)
             {
                 return null;
             }
@@ -82,10 +156,25 @@ internal sealed class AcerSystemMonitorClient : IAsyncDisposable
         }
     }
 
-    public ValueTask DisposeAsync()
+    public async ValueTask DisposeAsync()
     {
-        _requestGate.Dispose();
-        return ValueTask.CompletedTask;
+        if (Interlocked.Exchange(ref _disposeStarted, 1) != 0)
+        {
+            return;
+        }
+
+        await _requestGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            _disposed = true;
+            _aes?.Dispose();
+            _aes = null;
+        }
+        finally
+        {
+            _requestGate.Release();
+            _requestGate.Dispose();
+        }
     }
 
     internal static AcerMonitorTelemetry ParseResponse(string raw)
@@ -150,13 +239,16 @@ internal sealed class AcerSystemMonitorClient : IAsyncDisposable
 
     private async Task<AcerMonitorTelemetry> SendCoreAsync(CancellationToken cancellationToken)
     {
-        using TcpClient client = new();
+        using TcpClient client = new()
+        {
+            NoDelay = true
+        };
         using CancellationTokenSource connectTimeout =
             CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        connectTimeout.CancelAfter(ConnectTimeout);
+        connectTimeout.CancelAfter(_connectTimeout);
         try
         {
-            await client.ConnectAsync("127.0.0.1", AcerProtocol.TelemetryPort, connectTimeout.Token)
+            await client.ConnectAsync(_host, _port, connectTimeout.Token)
                 .ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
@@ -167,7 +259,7 @@ internal sealed class AcerSystemMonitorClient : IAsyncDisposable
         await using NetworkStream stream = client.GetStream();
         using CancellationTokenSource requestTimeout =
             CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        requestTimeout.CancelAfter(RequestTimeout);
+        requestTimeout.CancelAfter(_requestTimeout);
 
         try
         {
@@ -189,9 +281,14 @@ internal sealed class AcerSystemMonitorClient : IAsyncDisposable
                     }
 
                     total += read;
-                    if (TryParseResponse(
+                    if (_aes is not null && !HasCompleteAesPayloadLength(buffer.AsSpan(0, total)))
+                    {
+                        continue;
+                    }
+
+                    if (TryParseResponseWithAes(
                         buffer.AsMemory(0, total),
-                        _aesKey,
+                        _aes,
                         out AcerMonitorTelemetry? telemetry))
                     {
                         return telemetry!;
@@ -218,16 +315,55 @@ internal sealed class AcerSystemMonitorClient : IAsyncDisposable
         }
     }
 
+    internal static bool HasCompleteAesPayloadLength(ReadOnlySpan<byte> packet)
+    {
+        int payloadLength = packet.Length - AcerPacketCodec.GetPayloadOffset(packet);
+        return payloadLength >= 16 && payloadLength % 16 == 0;
+    }
+
     internal static bool TryParseResponse(
         ReadOnlyMemory<byte> packet,
         byte[]? aesKey,
         out AcerMonitorTelemetry? telemetry)
     {
+        if (aesKey is null)
+        {
+            return TryParseResponseWithAes(packet, aes: null, out telemetry);
+        }
+
+        if (!HasCompleteAesPayloadLength(packet.Span))
+        {
+            telemetry = null;
+            return false;
+        }
+
+        try
+        {
+            using Aes aes = AcerPacketCodec.CreateAes(aesKey);
+            return TryParseResponseWithAes(packet, aes, out telemetry);
+        }
+        catch (CryptographicException)
+        {
+            telemetry = null;
+            return false;
+        }
+    }
+
+    internal static bool TryParseResponseWithAes(
+        ReadOnlyMemory<byte> packet,
+        Aes? aes,
+        out AcerMonitorTelemetry? telemetry)
+    {
         telemetry = null;
         int payloadOffset = AcerPacketCodec.GetPayloadOffset(packet.Span);
         ReadOnlyMemory<byte> payload = packet[payloadOffset..];
-        if (aesKey is null)
+        if (aes is null)
         {
+            if (payload.IsEmpty)
+            {
+                return false;
+            }
+
             try
             {
                 telemetry = ParseResponse(TrimTrailingZeros(payload));
@@ -239,11 +375,14 @@ internal sealed class AcerSystemMonitorClient : IAsyncDisposable
             }
         }
 
+        if (payload.Length < 16 || payload.Length % 16 != 0)
+        {
+            return false;
+        }
+
         byte[] plaintext = ArrayPool<byte>.Shared.Rent(payload.Length);
         try
         {
-            using Aes aes = Aes.Create();
-            aes.Key = aesKey;
             if (!aes.TryDecryptEcb(
                 payload.Span,
                 plaintext,
@@ -264,6 +403,7 @@ internal sealed class AcerSystemMonitorClient : IAsyncDisposable
         }
         finally
         {
+            CryptographicOperations.ZeroMemory(plaintext.AsSpan(0, payload.Length));
             ArrayPool<byte>.Shared.Return(plaintext);
         }
     }

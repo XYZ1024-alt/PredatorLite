@@ -183,4 +183,98 @@ public sealed class FileAppLoggerTests
             }
         }
     }
+
+    [Fact]
+    public async Task SteadyStateFlushesDoNotScanLogDirectoryOnEveryBatch()
+    {
+        string directory = Path.Combine(Path.GetTempPath(), $"PredatorLite-logger-{Guid.NewGuid():N}");
+        try
+        {
+            FileAppLogger logger = new(directory);
+            for (int index = 0; index < 5; index++)
+            {
+                string marker = $"flush-batch-{index:D2}";
+                logger.Info(marker);
+                await WaitForLogMarkerAsync(directory, marker);
+            }
+
+            // One prune on startup and one on writer creation; steady-state flushes do not prune.
+            Assert.Equal(2, logger.PruneCount);
+            logger.Dispose();
+        }
+        finally
+        {
+            if (Directory.Exists(directory))
+            {
+                Directory.Delete(directory, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void FlushPrunesOlderFilesWhenActiveFileCrossesTotalByteBudget()
+    {
+        string directory = Path.Combine(Path.GetTempPath(), $"PredatorLite-logger-{Guid.NewGuid():N}");
+        try
+        {
+            Directory.CreateDirectory(directory);
+            string olderPath = Path.Combine(directory, "PredatorLite-20260101.log");
+            File.WriteAllText(olderPath, new string('a', 220));
+            File.SetLastWriteTimeUtc(olderPath, DateTime.UtcNow.AddHours(-1));
+
+            FileAppLogger logger = new(
+                directory,
+                queueCapacity: 16,
+                maxEntryChars: 200,
+                maxRetainedFiles: 5,
+                maxFileBytes: 300,
+                maxTotalBytes: 300);
+            logger.Info($"active-{new string('b', 100)}");
+            logger.Dispose();
+
+            Assert.False(File.Exists(olderPath));
+            FileInfo[] files = Directory
+                .EnumerateFiles(directory, "PredatorLite-*.log")
+                .Select(path => new FileInfo(path))
+                .ToArray();
+            Assert.Single(files);
+            Assert.InRange(files.Sum(file => file.Length), 1, 300);
+        }
+        finally
+        {
+            if (Directory.Exists(directory))
+            {
+                Directory.Delete(directory, recursive: true);
+            }
+        }
+    }
+
+    private static async Task WaitForLogMarkerAsync(string directory, string marker)
+    {
+        DateTime deadline = DateTime.UtcNow.AddSeconds(5);
+        while (DateTime.UtcNow < deadline)
+        {
+            if (Directory.Exists(directory))
+            {
+                foreach (string path in Directory.EnumerateFiles(directory, "PredatorLite-*.log"))
+                {
+                    using FileStream stream = new(
+                        path,
+                        FileMode.Open,
+                        FileAccess.Read,
+                        FileShare.ReadWrite);
+                    using StreamReader reader = new(stream);
+                    string content = await reader.ReadToEndAsync();
+                    if (content.Contains(marker, StringComparison.Ordinal))
+                    {
+                        return;
+                    }
+                }
+            }
+
+            await Task.Delay(10);
+        }
+
+        Assert.Fail($"Timed out waiting for log marker '{marker}' to flush.");
+    }
 }
