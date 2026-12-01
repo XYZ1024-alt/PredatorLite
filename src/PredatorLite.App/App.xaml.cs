@@ -1,4 +1,5 @@
 using System.Diagnostics.CodeAnalysis;
+using System.Reflection;
 using System.Text.Json;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
@@ -82,6 +83,17 @@ public partial class App : Application
                 assemblyVersion.Minor,
                 Math.Max(assemblyVersion.Build, 0),
                 Math.Max(assemblyVersion.Revision, 0));
+            string? informationalVersion = typeof(App).Assembly
+                .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?
+                .InformationalVersion;
+            ApplicationReleaseVersion applicationReleaseVersion =
+                ApplicationReleaseVersion.TryParse(
+                    informationalVersion,
+                    out ApplicationReleaseVersion parsedReleaseVersion,
+                    allowLeadingV: false,
+                    allowBuildMetadata: true)
+                    ? parsedReleaseVersion
+                    : ApplicationReleaseVersion.FromVersion(applicationVersion);
             IApplicationUpdateService? updateService;
             IStartupRegistration startupRegistration;
             bool serviceManagementAvailable;
@@ -100,7 +112,7 @@ public partial class App : Application
                     Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                     "PredatorLite",
                     "Updates"),
-                applicationVersion.ToString(3));
+                applicationReleaseVersion.DisplayVersion);
             startupRegistration = new RegistryStartupRegistration(_logger);
             serviceManagementAvailable = true;
 #endif
@@ -116,7 +128,7 @@ public partial class App : Application
                 startupRegistration,
                 updateService,
                 serviceManagementAvailable,
-                applicationVersion,
+                applicationReleaseVersion,
                 new WinUiDispatcher(dispatcher, _logger));
 
             window = new MainWindow(

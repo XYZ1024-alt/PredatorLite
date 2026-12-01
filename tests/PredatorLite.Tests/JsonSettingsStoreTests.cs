@@ -154,6 +154,33 @@ public sealed class JsonSettingsStoreTests
         }
     }
 
+    [Fact]
+    public async Task UpdateChannelDefaultsToStableWhenOmittedAndRoundTripsRc()
+    {
+        string directory = CreateTestDirectory();
+        string path = Path.Combine(directory, "settings.json");
+        try
+        {
+            await File.WriteAllTextAsync(path, "{\"SchemaVersion\":1,\"Language\":\"zh-CN\"}");
+            using JsonSettingsStore store = new(path);
+
+            AppSettings loaded = await store.LoadAsync();
+            Assert.Equal(UpdateChannel.Stable, loaded.UpdateChannel);
+
+            loaded.UpdateChannel = UpdateChannel.Rc;
+            await store.SaveAsync(loaded);
+
+            string json = await File.ReadAllTextAsync(path);
+            AppSettings reloaded = await store.LoadAsync();
+            Assert.Contains("\"UpdateChannel\": \"Rc\"", json);
+            Assert.Equal(UpdateChannel.Rc, reloaded.UpdateChannel);
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
     private static string CreateTestDirectory()
     {
         string directory = Path.Combine(Path.GetTempPath(), "PredatorLite.Tests", Guid.NewGuid().ToString("N"));

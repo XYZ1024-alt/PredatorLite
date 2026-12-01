@@ -9,6 +9,7 @@ namespace PredatorLite.Core.Services;
     WriteIndented = true)]
 [JsonSerializable(typeof(AppSettings))]
 [JsonSerializable(typeof(GitHubReleaseResponse))]
+[JsonSerializable(typeof(GitHubReleaseResponse[]))]
 [JsonSerializable(typeof(GitHubReleaseAssetResponse))]
 internal sealed partial class PredatorLiteJsonContext : JsonSerializerContext
 {

@@ -518,6 +518,8 @@ Test-Ui "Settings controls are reachable" {
     if ($DistributionChannel -eq "Store") {
         winapp ui wait-for "Settings.CheckForUpdates" -a $AppPid --gone -t 1000
         Assert-WinAppSucceeded "Checking that Store builds omit the update check action"
+        winapp ui wait-for "Settings.UpdateChannel" -a $AppPid --gone -t 1000
+        Assert-WinAppSucceeded "Checking that Store builds omit the update channel selector"
         winapp ui wait-for "Settings.ViewReleaseNotes" -a $AppPid --gone -t 1000
         Assert-WinAppSucceeded "Checking that Store builds omit release notes"
         winapp ui wait-for "Settings.DisableConflicts" -a $AppPid --gone -t 1000
@@ -538,6 +540,12 @@ Test-Ui "Settings controls are reachable" {
         Assert-WinAppSucceeded "Waiting for the update check action"
         winapp ui wait-for "Settings.CheckForUpdates" -a $AppPid -p IsEnabled --value "True" -t 3000
         Assert-WinAppSucceeded "Checking that updates can be requested"
+        winapp ui wait-for "Settings.UpdateChannel" -a $AppPid -t 3000
+        Assert-WinAppSucceeded "Waiting for the update channel selector"
+        winapp ui wait-for "Settings.UpdateChannel.Stable" -a $AppPid -t 3000
+        Assert-WinAppSucceeded "Waiting for the Stable update channel option"
+        winapp ui wait-for "Settings.UpdateChannel.Rc" -a $AppPid -t 3000
+        Assert-WinAppSucceeded "Waiting for the RC update channel option"
         winapp ui wait-for "Settings.ViewReleaseNotes" -a $AppPid --gone -t 1000
         Assert-WinAppSucceeded "Checking that release notes stay hidden before an update is found"
         winapp ui wait-for "Settings.DisableConflicts" -a $AppPid -t 3000

@@ -13,8 +13,16 @@ public sealed class GitHubApplicationUpdateServiceTests
         "https://api.github.com/repos/XYZ1024-alt/PredatorLite/releases/latest",
         UriKind.Absolute);
 
+    private static readonly Uri ReleasesListUri = new(
+        "https://api.github.com/repos/XYZ1024-alt/PredatorLite/releases?per_page=20",
+        UriKind.Absolute);
+
     private static readonly Uri WebLatestReleaseUri = new(
         "https://github.com/XYZ1024-alt/PredatorLite/releases/latest",
+        UriKind.Absolute);
+
+    private static readonly Uri WebReleasesAtomUri = new(
+        "https://github.com/XYZ1024-alt/PredatorLite/releases.atom",
         UriKind.Absolute);
 
     [Fact]
@@ -545,6 +553,304 @@ public sealed class GitHubApplicationUpdateServiceTests
         }
     }
 
+    [Fact]
+    public void ReleaseVersionParsingAndOrderingMatchesReleasePolicy()
+    {
+        Assert.True(ApplicationReleaseVersion.TryParse("1.3.1-beta.1", out ApplicationReleaseVersion beta1));
+        Assert.True(ApplicationReleaseVersion.TryParse("1.3.1-beta.2", out ApplicationReleaseVersion beta2));
+        Assert.True(ApplicationReleaseVersion.TryParse("v1.3.1-rc.1", out ApplicationReleaseVersion rc1, allowLeadingV: true));
+        Assert.True(ApplicationReleaseVersion.TryParse(
+            "1.3.1-rc.2+abcdef1",
+            out ApplicationReleaseVersion rc2,
+            allowBuildMetadata: true));
+        Assert.True(ApplicationReleaseVersion.TryParse("1.3.1+abcdef1", out ApplicationReleaseVersion stable, allowBuildMetadata: true));
+
+        Assert.True(beta1 < beta2);
+        Assert.True(beta2 < rc1);
+        Assert.True(rc1 < rc2);
+        Assert.True(rc2 < stable);
+        Assert.Equal("1.3.1-rc.2", rc2.DisplayVersion);
+        Assert.Equal("v1.3.1-rc.2", rc2.TagName);
+        Assert.Equal("1.3.1", stable.DisplayVersion);
+        Assert.True(rc2.IsPrerelease);
+        Assert.False(stable.IsPrerelease);
+
+        Assert.False(ApplicationReleaseVersion.TryParse("1.3.1-rc.0", out _));
+        Assert.False(ApplicationReleaseVersion.TryParse("1.3.1-rc.01", out _));
+        Assert.False(ApplicationReleaseVersion.TryParse("1.3.1-rc.10000", out _));
+        Assert.False(ApplicationReleaseVersion.TryParse("1.3.1-alpha.1", out _));
+        Assert.False(ApplicationReleaseVersion.TryParse("1.3.1+meta", out _, allowBuildMetadata: false));
+        Assert.False(ApplicationReleaseVersion.TryParse("v1.3.1", out _, allowLeadingV: false));
+    }
+
+    [Fact]
+    public async Task RcChannelSelectsHighestRcAndIgnoresDraftAndBetaReleases()
+    {
+        string directory = CreateTempDirectory();
+        try
+        {
+            byte[] installer = Encoding.UTF8.GetBytes("rc2-installer-payload");
+            string hash = Convert.ToHexString(SHA256.HashData(installer));
+            string installerName = "PredatorLite-Setup-1.3.1-rc.2-win-x64.exe";
+            Uri checksumUri = new(
+                $"https://github.com/XYZ1024-alt/PredatorLite/releases/download/v1.3.1-rc.2/{installerName}.sha256");
+            Uri installerUri = new(
+                $"https://github.com/XYZ1024-alt/PredatorLite/releases/download/v1.3.1-rc.2/{installerName}");
+
+            using GitHubApplicationUpdateService service = CreateService(
+                new StubHttpMessageHandler(request =>
+                {
+                    if (request.RequestUri == ReleasesListUri)
+                    {
+                        return CreateReleaseListResponse(
+                            CreateReleasePayload("v1.4.0-beta.1", 10, new string('1', 64), draft: true, prerelease: true),
+                            CreateReleasePayload("v1.3.2-beta.1", 10, new string('2', 64), draft: false, prerelease: true),
+                            CreateReleasePayload("v1.3.1-rc.1", 10, new string('3', 64), draft: false, prerelease: true),
+                            CreateReleasePayload("v1.3.1-rc.2", installer.Length, hash, draft: false, prerelease: true),
+                            CreateReleasePayload("v1.3.0", 10, new string('4', 64), draft: false, prerelease: false));
+                    }
+
+                    if (request.RequestUri == checksumUri)
+                    {
+                        return new HttpResponseMessage(HttpStatusCode.OK)
+                        {
+                            Content = new StringContent($"{hash}  {installerName}\r\n", Encoding.ASCII)
+                        };
+                    }
+
+                    if (request.RequestUri == installerUri)
+                    {
+                        return new HttpResponseMessage(HttpStatusCode.OK)
+                        {
+                            Content = new ByteArrayContent(installer)
+                        };
+                    }
+
+                    throw new InvalidOperationException($"Unexpected request: {request.Method} {request.RequestUri}");
+                }),
+                directory);
+
+            ApplicationUpdateCheckResult result = await service.CheckAsync(
+                new ApplicationReleaseVersion(1, 3, 1, ApplicationReleaseKind.Rc, 1),
+                UpdateChannel.Rc);
+
+            ApplicationUpdate update = Assert.IsType<ApplicationUpdate>(result.Update);
+            Assert.True(result.IsUpdateAvailable);
+            Assert.True(update.IsPrerelease);
+            Assert.Equal("1.3.1-rc.2", update.DisplayVersion);
+            Assert.Equal(installerName, update.InstallerFileName);
+            Assert.Equal(
+                new ApplicationReleaseVersion(1, 3, 1, ApplicationReleaseKind.Rc, 2),
+                result.EffectiveLatestReleaseVersion);
+
+            string downloadedPath = await service.DownloadInstallerAsync(update);
+            Assert.Equal(installer, await File.ReadAllBytesAsync(downloadedPath));
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task RcChannelAndStableChannelUpgradeInstalledRcToFinalStable()
+    {
+        string directory = CreateTempDirectory();
+        try
+        {
+            byte[] installer = Encoding.UTF8.GetBytes("stable-final-payload");
+            string hash = Convert.ToHexString(SHA256.HashData(installer));
+            ApplicationReleaseVersion installedRc = new(1, 3, 1, ApplicationReleaseKind.Rc, 2);
+
+            using GitHubApplicationUpdateService service = CreateService(
+                new StubHttpMessageHandler(request =>
+                {
+                    if (request.RequestUri == ReleasesListUri)
+                    {
+                        return CreateReleaseListResponse(
+                            CreateReleasePayload("v1.3.1", installer.Length, hash, draft: false, prerelease: false),
+                            CreateReleasePayload("v1.3.1-rc.2", 10, new string('5', 64), draft: false, prerelease: true));
+                    }
+
+                    if (request.RequestUri == LatestReleaseUri)
+                    {
+                        return CreateReleaseResponse("v1.3.1", installer.Length, hash);
+                    }
+
+                    throw new InvalidOperationException($"Unexpected request: {request.RequestUri}");
+                }),
+                directory);
+
+            ApplicationUpdateCheckResult rcResult = await service.CheckAsync(installedRc, UpdateChannel.Rc);
+            ApplicationUpdateCheckResult stableResult = await service.CheckAsync(installedRc, UpdateChannel.Stable);
+
+            Assert.True(rcResult.IsUpdateAvailable);
+            Assert.False(rcResult.Update!.IsPrerelease);
+            Assert.Equal("1.3.1", rcResult.Update.DisplayVersion);
+
+            Assert.True(stableResult.IsUpdateAvailable);
+            Assert.False(stableResult.Update!.IsPrerelease);
+            Assert.Equal("1.3.1", stableResult.Update.DisplayVersion);
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task RcChannelFallsBackToReleasesAtomWhenRateLimitedAndDownloadsVerifiedRcInstaller()
+    {
+        string directory = CreateTempDirectory();
+        try
+        {
+            byte[] installer = Encoding.UTF8.GetBytes("atom-rc-installer-payload");
+            string hash = Convert.ToHexString(SHA256.HashData(installer));
+            string installerName = "PredatorLite-Setup-1.3.1-rc.1-win-x64.exe";
+            Uri releasePageUri = new("https://github.com/XYZ1024-alt/PredatorLite/releases/tag/v1.3.1-rc.1");
+            Uri installerUri = new($"https://github.com/XYZ1024-alt/PredatorLite/releases/download/v1.3.1-rc.1/{installerName}");
+            Uri checksumUri = new($"https://github.com/XYZ1024-alt/PredatorLite/releases/download/v1.3.1-rc.1/{installerName}.sha256");
+            string checksumText = $"{hash}  {installerName}\r\n";
+            const string atomXml = """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <feed xmlns="http://www.w3.org/2005/Atom">
+                  <entry>
+                    <link rel="alternate" type="text/html" href="https://example.com/XYZ1024-alt/PredatorLite/releases/tag/v9.9.9"/>
+                  </entry>
+                  <entry>
+                    <link rel="alternate" type="text/html" href="https://github.com/XYZ1024-alt/PredatorLite/releases/tag/v1.3.2-beta.1"/>
+                  </entry>
+                  <entry>
+                    <link rel="alternate" type="text/html" href="https://github.com/XYZ1024-alt/PredatorLite/releases/tag/v1.3.1-rc.1"/>
+                  </entry>
+                  <entry>
+                    <link rel="alternate" type="text/html" href="https://github.com/XYZ1024-alt/PredatorLite/releases/tag/v1.3.0"/>
+                  </entry>
+                </feed>
+                """;
+
+            using GitHubApplicationUpdateService service = CreateService(
+                new StubHttpMessageHandler(request =>
+                {
+                    if (request.RequestUri == ReleasesListUri)
+                    {
+                        return new HttpResponseMessage(HttpStatusCode.Forbidden);
+                    }
+
+                    if (request.Method == HttpMethod.Get && request.RequestUri == WebReleasesAtomUri)
+                    {
+                        return new HttpResponseMessage(HttpStatusCode.OK)
+                        {
+                            Content = new StringContent(atomXml, Encoding.UTF8, "application/atom+xml")
+                        };
+                    }
+
+                    if (request.Method == HttpMethod.Head && request.RequestUri == installerUri)
+                    {
+                        ByteArrayContent headContent = new([]);
+                        headContent.Headers.ContentLength = installer.Length;
+                        return new HttpResponseMessage(HttpStatusCode.OK)
+                        {
+                            RequestMessage = new HttpRequestMessage(
+                                HttpMethod.Head,
+                                new Uri($"https://release-assets.githubusercontent.com/{installerName}")),
+                            Content = headContent
+                        };
+                    }
+
+                    if (request.Method == HttpMethod.Head && request.RequestUri == checksumUri)
+                    {
+                        ByteArrayContent headContent = new([]);
+                        headContent.Headers.ContentLength = Encoding.ASCII.GetByteCount(checksumText);
+                        return new HttpResponseMessage(HttpStatusCode.OK)
+                        {
+                            RequestMessage = new HttpRequestMessage(
+                                HttpMethod.Head,
+                                new Uri($"https://release-assets.githubusercontent.com/{installerName}.sha256")),
+                            Content = headContent
+                        };
+                    }
+
+                    if (request.Method == HttpMethod.Get && request.RequestUri == checksumUri)
+                    {
+                        return new HttpResponseMessage(HttpStatusCode.OK)
+                        {
+                            Content = new StringContent(checksumText, Encoding.ASCII)
+                        };
+                    }
+
+                    if (request.Method == HttpMethod.Get && request.RequestUri == installerUri)
+                    {
+                        return new HttpResponseMessage(HttpStatusCode.OK)
+                        {
+                            Content = new ByteArrayContent(installer)
+                        };
+                    }
+
+                    throw new InvalidOperationException($"Unexpected request: {request.Method} {request.RequestUri}");
+                }),
+                directory);
+
+            ApplicationUpdateCheckResult result = await service.CheckAsync(
+                new ApplicationReleaseVersion(1, 3, 0),
+                UpdateChannel.Rc);
+
+            ApplicationUpdate update = Assert.IsType<ApplicationUpdate>(result.Update);
+            Assert.True(result.IsUpdateAvailable);
+            Assert.True(update.IsPrerelease);
+            Assert.Equal("1.3.1-rc.1", update.DisplayVersion);
+            Assert.Equal(releasePageUri, update.ReleasePageUri);
+            Assert.Equal(installerName, update.InstallerFileName);
+            Assert.Null(update.InstallerDigest);
+
+            string downloadedPath = await service.DownloadInstallerAsync(update);
+            Assert.Equal(installer, await File.ReadAllBytesAsync(downloadedPath));
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task RcChannelAtomFallbackRejectsDtdAndIneligibleFeeds()
+    {
+        string directory = CreateTempDirectory();
+        try
+        {
+            const string dtdXml = """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <!DOCTYPE feed [<!ENTITY xxe "bad">]>
+                <feed xmlns="http://www.w3.org/2005/Atom">
+                  <entry>
+                    <link rel="alternate" href="https://github.com/XYZ1024-alt/PredatorLite/releases/tag/v1.3.1-rc.1"/>
+                  </entry>
+                </feed>
+                """;
+            using GitHubApplicationUpdateService service = CreateService(
+                new StubHttpMessageHandler(request =>
+                {
+                    if (request.RequestUri == ReleasesListUri)
+                    {
+                        return new HttpResponseMessage(HttpStatusCode.TooManyRequests);
+                    }
+
+                    return new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new StringContent(dtdXml, Encoding.UTF8, "application/atom+xml")
+                    };
+                }),
+                directory);
+
+            await Assert.ThrowsAsync<InvalidDataException>(
+                () => service.CheckAsync(new ApplicationReleaseVersion(1, 3, 0), UpdateChannel.Rc));
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
     private static GitHubApplicationUpdateService CreateService(
         HttpMessageHandler handler,
         string downloadDirectory) => new(
@@ -560,6 +866,29 @@ public sealed class GitHubApplicationUpdateServiceTests
         long installerSize,
         string? installerHash,
         bool includeAssets = true,
+        bool prerelease = false,
+        string? releasePageUrl = null)
+    {
+        string json = JsonSerializer.Serialize(
+            CreateReleasePayload(tagName, installerSize, installerHash, includeAssets, draft: false, prerelease, releasePageUrl));
+        return new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent(json, Encoding.UTF8, "application/json")
+        };
+    }
+
+    private static HttpResponseMessage CreateReleaseListResponse(params object[] releases) =>
+        new(HttpStatusCode.OK)
+        {
+            Content = new StringContent(JsonSerializer.Serialize(releases), Encoding.UTF8, "application/json")
+        };
+
+    private static object CreateReleasePayload(
+        string tagName,
+        long installerSize,
+        string? installerHash,
+        bool includeAssets = true,
+        bool draft = false,
         bool prerelease = false,
         string? releasePageUrl = null)
     {
@@ -588,18 +917,14 @@ public sealed class GitHubApplicationUpdateServiceTests
                 }
             ]
             : [];
-        string json = JsonSerializer.Serialize(new
+        return new
         {
             tag_name = tagName,
             html_url = releasePageUrl ??
                 $"https://github.com/XYZ1024-alt/PredatorLite/releases/tag/{tagName}",
-            draft = false,
+            draft,
             prerelease,
             assets
-        });
-        return new HttpResponseMessage(HttpStatusCode.OK)
-        {
-            Content = new StringContent(json, Encoding.UTF8, "application/json")
         };
     }
 

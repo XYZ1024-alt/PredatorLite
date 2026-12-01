@@ -8,6 +8,11 @@ public interface IApplicationUpdateService : IDisposable
         Version currentVersion,
         CancellationToken cancellationToken = default);
 
+    Task<ApplicationUpdateCheckResult> CheckAsync(
+        ApplicationReleaseVersion currentVersion,
+        UpdateChannel channel,
+        CancellationToken cancellationToken = default);
+
     Task<string> DownloadInstallerAsync(
         ApplicationUpdate update,
         IProgress<int>? progress = null,

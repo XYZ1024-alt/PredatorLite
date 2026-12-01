@@ -8,6 +8,8 @@ public sealed class AppSettings
 
     public string Language { get; set; } = "zh-CN";
 
+    public UpdateChannel UpdateChannel { get; set; } = UpdateChannel.Stable;
+
     public bool RunAtStartup { get; set; }
 
     public bool AutoEcoOnBattery { get; set; }

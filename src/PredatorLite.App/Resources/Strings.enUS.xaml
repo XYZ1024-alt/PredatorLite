@@ -45,6 +45,8 @@
     <sys:String x:Key="Description.ShowOsd">Show a compact performance overlay near the top of the desktop.</sys:String>
     <sys:String x:Key="Description.GlobalHotkeys">Allow global window access and operating mode cycling.</sys:String>
     <sys:String x:Key="Description.CheckForUpdates">Check the latest stable release on GitHub.</sys:String>
+    <sys:String x:Key="Description.CheckForUpdatesRc">Check the latest stable or RC release on GitHub.</sys:String>
+    <sys:String x:Key="Description.UpdateChannel">Choose whether update checks include release candidates (RC).</sys:String>
     <sys:String x:Key="Description.StoreUpdates">Updates are delivered automatically through Microsoft Store.</sys:String>
     <sys:String x:Key="Description.GitHub">View the source code, issues, and releases on GitHub.</sys:String>
     <sys:String x:Key="Section.OperatingMode">Operating mode</sys:String>
@@ -143,7 +145,10 @@
     <sys:String x:Key="Label.FanGuard">Fan guard</sys:String>
     <sys:String x:Key="Label.Language">Language</sys:String>
     <sys:String x:Key="Label.Version">Current version</sys:String>
+    <sys:String x:Key="Label.UpdateChannel">Update channel</sys:String>
     <sys:String x:Key="Label.ApplicationUpdates">Software updates</sys:String>
+    <sys:String x:Key="UpdateChannel.Stable">Stable</sys:String>
+    <sys:String x:Key="UpdateChannel.Rc">RC</sys:String>
     <sys:String x:Key="Label.GitHub">GitHub project</sys:String>
     <sys:String x:Key="Label.RunAtStartup">Run at startup</sys:String>
     <sys:String x:Key="Label.StartMinimized">Start minimized to tray</sys:String>
@@ -201,6 +206,7 @@
     <sys:String x:Key="Status.ElevationCancelled">Administrator approval was cancelled.</sys:String>
     <sys:String x:Key="Status.DiagnosticsFailed">The diagnostics archive could not be exported. Details were written to the log.</sys:String>
     <sys:String x:Key="Status.CheckingForUpdates">Checking the latest stable release...</sys:String>
+    <sys:String x:Key="Status.CheckingForUpdatesRc">Checking the latest stable or RC release...</sys:String>
     <sys:String x:Key="Status.UpdateUpToDate">You are up to date ({0}).</sys:String>
     <sys:String x:Key="Status.UpdateAvailable">Version {0} is available and ready to download.</sys:String>
     <sys:String x:Key="Status.UpdateDownloading">Downloading and verifying {0}: {1}%</sys:String>
@@ -220,6 +226,7 @@
     <sys:String x:Key="Confirm.Mux">Switching to “{0}” requires a Windows restart. Continue?</sys:String>
     <sys:String x:Key="Confirm.DisableServices">PredatorLite will request administrator access, disable known conflicting services, and back up their start modes. Continue?</sys:String>
     <sys:String x:Key="Confirm.UpdateAvailable">PredatorLite {0} is available; the current version is {1}. Download this stable release, verify its SHA-256 checksum, and start the installer?</sys:String>
+    <sys:String x:Key="Confirm.UpdateAvailableRc">PredatorLite {0} (RC) is available; the current version is {1}. Download this release candidate, verify its SHA-256 checksum, and start the installer?</sys:String>
     <sys:String x:Key="Tip.Minimize">Minimize</sys:String>
     <sys:String x:Key="Tip.Close">Hide to tray</sys:String>
     <sys:String x:Key="Tip.PickColor">Choose color</sys:String>

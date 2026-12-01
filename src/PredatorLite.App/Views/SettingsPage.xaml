@@ -438,6 +438,51 @@
         </controls:SettingsCard>
 
         <controls:SettingsCard
+          Description="{StaticResource Description.UpdateChannel}"
+          Header="{StaticResource Label.UpdateChannel}"
+          Style="{StaticResource AppSettingsCardStyle}"
+          Visibility="{x:Bind ViewModel.IsSelfUpdateAvailable, Mode=OneTime, Converter={StaticResource BooleanToVisibilityConverter}}">
+          <controls:SettingsCard.HeaderIcon>
+            <FontIcon
+              FontFamily="Segoe Fluent Icons"
+              FontSize="16"
+              Glyph="&#xE777;" />
+          </controls:SettingsCard.HeaderIcon>
+          <Border
+            Width="168"
+            AutomationProperties.AccessibilityView="Content"
+            AutomationProperties.AutomationId="Settings.UpdateChannel"
+            AutomationProperties.Name="{StaticResource Label.UpdateChannel}"
+            Style="{StaticResource SegmentedTrackStyle}">
+            <Grid ColumnSpacing="3">
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="*" />
+              </Grid.ColumnDefinitions>
+              <RadioButton
+                AutomationProperties.AutomationId="Settings.UpdateChannel.Stable"
+                Command="{x:Bind ViewModel.SetUpdateChannelCommand}"
+                CommandParameter="Stable"
+                Content="{StaticResource UpdateChannel.Stable}"
+                GroupName="SettingsUpdateChannel"
+                IsChecked="{x:Bind ViewModel.SelectedUpdateChannel, Mode=OneWay, Converter={StaticResource EnumEqualsConverter}, ConverterParameter=Stable}"
+                IsEnabled="{x:Bind ViewModel.IsUpdateOperationRunning, Mode=OneWay, Converter={StaticResource InverseBooleanConverter}}"
+                Style="{StaticResource SegmentedOptionStyle}" />
+              <RadioButton
+                Grid.Column="1"
+                AutomationProperties.AutomationId="Settings.UpdateChannel.Rc"
+                Command="{x:Bind ViewModel.SetUpdateChannelCommand}"
+                CommandParameter="Rc"
+                Content="{StaticResource UpdateChannel.Rc}"
+                GroupName="SettingsUpdateChannel"
+                IsChecked="{x:Bind ViewModel.SelectedUpdateChannel, Mode=OneWay, Converter={StaticResource EnumEqualsConverter}, ConverterParameter=Rc}"
+                IsEnabled="{x:Bind ViewModel.IsUpdateOperationRunning, Mode=OneWay, Converter={StaticResource InverseBooleanConverter}}"
+                Style="{StaticResource SegmentedOptionStyle}" />
+            </Grid>
+          </Border>
+        </controls:SettingsCard>
+
+        <controls:SettingsCard
           Description="{StaticResource Description.GitHub}"
           Header="{StaticResource Label.GitHub}"
           Style="{StaticResource AppSettingsCardStyle}">

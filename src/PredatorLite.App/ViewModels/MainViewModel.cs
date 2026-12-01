@@ -30,7 +30,7 @@ public partial class MainViewModel : ObservableObject, IAsyncDisposable
     private readonly IUserInteraction _interaction;
     private readonly IStartupRegistration _startupRegistration;
     private readonly IApplicationUpdateService? _updateService;
-    private readonly Version _applicationVersion;
+    private readonly ApplicationReleaseVersion _applicationReleaseVersion;
     private readonly IUiDispatcher _uiDispatcher;
     private readonly SemaphoreSlim _hardwareGate = new(1, 1);
     private readonly SemaphoreSlim _servicesGate = new(1, 1);
@@ -78,7 +78,7 @@ public partial class MainViewModel : ObservableObject, IAsyncDisposable
         IStartupRegistration startupRegistration,
         IApplicationUpdateService? updateService,
         bool serviceManagementAvailable,
-        Version applicationVersion,
+        ApplicationReleaseVersion applicationReleaseVersion,
         IUiDispatcher uiDispatcher)
     {
         _platform = platform;
@@ -91,14 +91,11 @@ public partial class MainViewModel : ObservableObject, IAsyncDisposable
         _startupRegistration = startupRegistration;
         _updateService = updateService;
         IsServiceManagementAvailable = serviceManagementAvailable;
-        _applicationVersion = applicationVersion;
+        _applicationReleaseVersion = applicationReleaseVersion;
         _uiDispatcher = uiDispatcher;
         CurrentLanguage = localization.CurrentLanguage;
         StatusMessage = "PredatorLite";
-        UpdateStatusText = localization.Get(
-            updateService is null
-                ? "Description.StoreUpdates"
-                : "Description.CheckForUpdates");
+        UpdateStatusText = GetDefaultUpdateStatusText();
     }
 
     public ObservableCollection<FanCurvePointViewModel> CpuFanPoints { get; } = [];
@@ -214,7 +211,10 @@ public partial class MainViewModel : ObservableObject, IAsyncDisposable
     [ObservableProperty]
     public partial string CurrentLanguage { get; set; } = "zh-CN";
 
-    public string ApplicationVersion => _applicationVersion.ToString(3);
+    [ObservableProperty]
+    public partial UpdateChannel SelectedUpdateChannel { get; set; } = UpdateChannel.Stable;
+
+    public string ApplicationVersion => _applicationReleaseVersion.DisplayVersion;
 
     public bool IsSelfUpdateAvailable => _updateService is not null;
 
@@ -1344,6 +1344,31 @@ public partial class MainViewModel : ObservableObject, IAsyncDisposable
     private void OpenLogs() => _interaction.OpenFolder(_logger.LogDirectory);
 
     [RelayCommand]
+    private async Task SetUpdateChannelAsync(string channel)
+    {
+        if (!IsSelfUpdateAvailable ||
+            IsUpdateOperationRunning ||
+            !Enum.TryParse(channel, ignoreCase: true, out UpdateChannel parsed) ||
+            !Enum.IsDefined(parsed))
+        {
+            return;
+        }
+
+        if (SelectedUpdateChannel == parsed && _settings.UpdateChannel == parsed)
+        {
+            return;
+        }
+
+        SelectedUpdateChannel = parsed;
+        _settings.UpdateChannel = parsed;
+        UpdateReleaseNotesUri = null;
+        UpdateStatusText = GetDefaultUpdateStatusText();
+        await SaveSettingsAsync();
+        StatusIsError = false;
+        StatusMessage = _localization.Get("Status.SettingsSaved");
+    }
+
+    [RelayCommand]
     private async Task CheckForUpdatesAsync()
     {
         IApplicationUpdateService? updateService = _updateService;
@@ -1352,15 +1377,20 @@ public partial class MainViewModel : ObservableObject, IAsyncDisposable
             return;
         }
 
+        UpdateChannel channel = SelectedUpdateChannel;
         IsUpdateOperationRunning = true;
         UpdateReleaseNotesUri = null;
         bool downloading = false;
         bool acceptProgress = false;
         try
         {
-            UpdateStatusText = _localization.Get("Status.CheckingForUpdates");
+            UpdateStatusText = _localization.Get(
+                channel == UpdateChannel.Rc
+                    ? "Status.CheckingForUpdatesRc"
+                    : "Status.CheckingForUpdates");
             ApplicationUpdateCheckResult result = await updateService.CheckAsync(
-                _applicationVersion,
+                _applicationReleaseVersion,
+                channel,
                 _lifetime.Token);
             if (result.Update is not ApplicationUpdate update)
             {
@@ -1371,7 +1401,7 @@ public partial class MainViewModel : ObservableObject, IAsyncDisposable
                 return;
             }
 
-            string versionText = update.Version.ToString(3);
+            string versionText = update.DisplayVersion;
             UpdateReleaseNotesUri = update.ReleasePageUri;
             UpdateStatusText = string.Format(
                 CultureInfo.CurrentCulture,
@@ -1379,7 +1409,10 @@ public partial class MainViewModel : ObservableObject, IAsyncDisposable
                 versionText);
             string confirmation = string.Format(
                 CultureInfo.CurrentCulture,
-                _localization.Get("Confirm.UpdateAvailable"),
+                _localization.Get(
+                    update.IsPrerelease
+                        ? "Confirm.UpdateAvailableRc"
+                        : "Confirm.UpdateAvailable"),
                 versionText,
                 ApplicationVersion);
             if (!await _interaction.ConfirmAsync(
@@ -1555,6 +1588,14 @@ public partial class MainViewModel : ObservableObject, IAsyncDisposable
     private async Task ApplySettingsToViewAsync(CancellationToken cancellationToken)
     {
         RunAtStartup = await _startupRegistration.IsEnabledAsync(cancellationToken);
+        SelectedUpdateChannel = Enum.IsDefined(_settings.UpdateChannel)
+            ? _settings.UpdateChannel
+            : UpdateChannel.Stable;
+        if (!IsUpdateOperationRunning)
+        {
+            UpdateStatusText = GetDefaultUpdateStatusText();
+        }
+
         StartMinimized = _settings.StartMinimized;
         AutoEcoOnBattery = _settings.AutoEcoOnBattery;
         AutoRefreshRate = _settings.AutoRefreshRate;
@@ -2175,13 +2216,17 @@ public partial class MainViewModel : ObservableObject, IAsyncDisposable
         OnPropertyChanged(nameof(TelemetryStateText));
         if (!IsUpdateOperationRunning)
         {
-            UpdateStatusText = _localization.Get(
-                IsSelfUpdateAvailable
-                    ? "Description.CheckForUpdates"
-                    : "Description.StoreUpdates");
+            UpdateStatusText = GetDefaultUpdateStatusText();
         }
         NotifyShellNoticeChanged();
     }
+
+    private string GetDefaultUpdateStatusText() => _localization.Get(
+        !IsSelfUpdateAvailable
+            ? "Description.StoreUpdates"
+            : SelectedUpdateChannel == UpdateChannel.Rc
+                ? "Description.CheckForUpdatesRc"
+                : "Description.CheckForUpdates");
 
     private void RebuildModeOptions()
     {
@@ -2381,6 +2426,7 @@ public partial class MainViewModel : ObservableObject, IAsyncDisposable
     private async Task SaveSettingsAsync()
     {
         _settings.Language = CurrentLanguage;
+        _settings.UpdateChannel = SelectedUpdateChannel;
         _settings.RunAtStartup = RunAtStartup;
         _settings.StartMinimized = StartMinimized;
         _settings.AutoEcoOnBattery = AutoEcoOnBattery;
