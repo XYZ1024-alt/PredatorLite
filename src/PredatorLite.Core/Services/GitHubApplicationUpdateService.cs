@@ -1,4 +1,6 @@
 using System.Buffers;
+using System.Globalization;
+using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -14,15 +16,19 @@ public sealed class GitHubApplicationUpdateService : IApplicationUpdateService
     private const int MaxChecksumBytes = 1024;
     private const long MaxInstallerBytes = 256L * 1024 * 1024;
     private const string GitHubApiVersion = "2026-03-10";
+    private static readonly TimeSpan DefaultRateLimitBackoff = TimeSpan.FromMinutes(5);
+    private static readonly TimeSpan MaxRateLimitBackoff = TimeSpan.FromHours(2);
 
     private readonly HttpClient _httpClient;
     private readonly Uri _latestReleaseUri;
+    private readonly Uri _webLatestReleaseUri;
     private readonly string _repositoryOwner;
     private readonly string _repositoryName;
     private readonly string _repositoryDownloadPrefix;
     private readonly string _repositoryReleasePrefix;
     private readonly string _downloadDirectory;
     private readonly string _userAgent;
+    private long _apiRateLimitResetUtcTicks;
     private bool _disposed;
 
     public GitHubApplicationUpdateService(
@@ -62,6 +68,9 @@ public sealed class GitHubApplicationUpdateService : IApplicationUpdateService
         _repositoryReleasePrefix = $"/{repositoryOwner}/{repositoryName}/releases/tag/";
         _latestReleaseUri = latestReleaseUri;
         ValidateLatestReleaseUri(_latestReleaseUri);
+        _webLatestReleaseUri = new Uri(
+            $"https://github.com/{repositoryOwner}/{repositoryName}/releases/latest",
+            UriKind.Absolute);
         _downloadDirectory = Path.GetFullPath(downloadDirectory);
         _userAgent = $"PredatorLite/{userAgentVersion}";
         _httpClient = new HttpClient(httpMessageHandler, disposeHandler: true)
@@ -77,12 +86,23 @@ public sealed class GitHubApplicationUpdateService : IApplicationUpdateService
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentNullException.ThrowIfNull(currentVersion);
 
+        if (DateTimeOffset.UtcNow.UtcTicks < Volatile.Read(ref _apiRateLimitResetUtcTicks))
+        {
+            return await CheckViaWebRedirectAsync(currentVersion, cancellationToken).ConfigureAwait(false);
+        }
+
         using HttpRequestMessage request = CreateRequest(_latestReleaseUri, "application/vnd.github+json");
         request.Headers.TryAddWithoutValidation("X-GitHub-Api-Version", GitHubApiVersion);
         using HttpResponseMessage response = await _httpClient.SendAsync(
             request,
             HttpCompletionOption.ResponseHeadersRead,
             cancellationToken).ConfigureAwait(false);
+        if (IsRateLimitedResponse(response))
+        {
+            RecordRateLimitBackoff(response);
+            return await CheckViaWebRedirectAsync(currentVersion, cancellationToken).ConfigureAwait(false);
+        }
+
         response.EnsureSuccessStatusCode();
         ValidateLatestReleaseUri(response.RequestMessage?.RequestUri ?? _latestReleaseUri);
 
@@ -252,12 +272,187 @@ public sealed class GitHubApplicationUpdateService : IApplicationUpdateService
         GC.SuppressFinalize(this);
     }
 
-    private HttpRequestMessage CreateRequest(Uri uri, string accept)
+    private HttpRequestMessage CreateRequest(Uri uri, string accept, HttpMethod? method = null)
     {
-        HttpRequestMessage request = new(HttpMethod.Get, uri);
-        request.Headers.Accept.ParseAdd(accept);
+        HttpRequestMessage request = new(method ?? HttpMethod.Get, uri);
+        if (!string.IsNullOrEmpty(accept))
+        {
+            request.Headers.Accept.ParseAdd(accept);
+        }
+
         request.Headers.UserAgent.ParseAdd(_userAgent);
         return request;
+    }
+
+    private static bool IsRateLimitedResponse(HttpResponseMessage response) =>
+        response.StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.TooManyRequests;
+
+    private void RecordRateLimitBackoff(HttpResponseMessage response)
+    {
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        DateTimeOffset resetAt = now.Add(DefaultRateLimitBackoff);
+
+        if (response.Headers.RetryAfter is { } retryAfter)
+        {
+            if (retryAfter.Delta is TimeSpan delta && delta > TimeSpan.Zero)
+            {
+                resetAt = now.Add(delta);
+            }
+            else if (retryAfter.Date is DateTimeOffset date && date > now)
+            {
+                resetAt = date;
+            }
+        }
+        else if (response.Headers.TryGetValues("X-RateLimit-Reset", out IEnumerable<string>? values))
+        {
+            string? raw = values.FirstOrDefault();
+            if (long.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out long unixSeconds) &&
+                unixSeconds > 0)
+            {
+                try
+                {
+                    DateTimeOffset parsed = DateTimeOffset.FromUnixTimeSeconds(unixSeconds);
+                    if (parsed > now)
+                    {
+                        resetAt = parsed;
+                    }
+                }
+                catch (ArgumentOutOfRangeException)
+                {
+                }
+            }
+        }
+
+        DateTimeOffset maxReset = now.Add(MaxRateLimitBackoff);
+        if (resetAt > maxReset)
+        {
+            resetAt = maxReset;
+        }
+
+        Volatile.Write(ref _apiRateLimitResetUtcTicks, resetAt.UtcTicks);
+    }
+
+    private async Task<ApplicationUpdateCheckResult> CheckViaWebRedirectAsync(
+        Version currentVersion,
+        CancellationToken cancellationToken)
+    {
+        using HttpRequestMessage latestRequest = CreateRequest(
+            _webLatestReleaseUri,
+            accept: string.Empty,
+            method: HttpMethod.Head);
+        using HttpResponseMessage latestResponse = await _httpClient.SendAsync(
+            latestRequest,
+            HttpCompletionOption.ResponseHeadersRead,
+            cancellationToken).ConfigureAwait(false);
+
+        Uri releasePageUri = ResolveWebReleasePageUri(latestResponse);
+        if (!TryExtractReleaseTag(releasePageUri, out string tagName))
+        {
+            throw new InvalidDataException(
+                "The stable release page URL is outside the configured GitHub repository.");
+        }
+
+        Version latestVersion = ParseStableVersion(tagName);
+        ValidateReleasePageUri(releasePageUri, latestVersion);
+        if (latestVersion <= currentVersion)
+        {
+            return new ApplicationUpdateCheckResult(latestVersion, null);
+        }
+
+        string versionText = latestVersion.ToString(3);
+        string installerFileName = $"PredatorLite-Setup-{versionText}-win-x64.exe";
+        string checksumFileName = $"{installerFileName}.sha256";
+        Uri installerUri = ParseAssetUri(
+            $"https://github.com/{_repositoryOwner}/{_repositoryName}/releases/download/{tagName}/{installerFileName}",
+            installerFileName);
+        Uri checksumUri = ParseAssetUri(
+            $"https://github.com/{_repositoryOwner}/{_repositoryName}/releases/download/{tagName}/{checksumFileName}",
+            checksumFileName);
+
+        Task<long?> installerLengthTask = ProbeAssetLengthAsync(installerUri, cancellationToken);
+        Task<long?> checksumLengthTask = ProbeAssetLengthAsync(checksumUri, cancellationToken);
+        await Task.WhenAll(installerLengthTask, checksumLengthTask).ConfigureAwait(false);
+
+        long? installerSize = await installerLengthTask.ConfigureAwait(false);
+        long? checksumSize = await checksumLengthTask.ConfigureAwait(false);
+        if (installerSize is not > 0 || installerSize.Value > MaxInstallerBytes)
+        {
+            throw new InvalidDataException("The stable installer size is outside the accepted range.");
+        }
+
+        if (checksumSize is <= 0 or > MaxChecksumBytes)
+        {
+            throw new InvalidDataException("The installer checksum sidecar size is outside the accepted range.");
+        }
+
+        return new ApplicationUpdateCheckResult(
+            latestVersion,
+            new ApplicationUpdate(
+                latestVersion,
+                releasePageUri,
+                installerFileName,
+                installerUri,
+                checksumUri,
+                installerSize.Value,
+                InstallerDigest: null));
+    }
+
+    private Uri ResolveWebReleasePageUri(HttpResponseMessage response)
+    {
+        if (IsRedirectStatusCode(response.StatusCode) && response.Headers.Location is Uri location)
+        {
+            return location.IsAbsoluteUri
+                ? location
+                : new Uri(_webLatestReleaseUri, location);
+        }
+
+        response.EnsureSuccessStatusCode();
+        return response.RequestMessage?.RequestUri ??
+            throw new InvalidDataException("GitHub did not resolve the latest stable release page.");
+    }
+
+    private static bool IsRedirectStatusCode(HttpStatusCode statusCode) => statusCode is
+        HttpStatusCode.MovedPermanently or
+        HttpStatusCode.Found or
+        HttpStatusCode.SeeOther or
+        HttpStatusCode.TemporaryRedirect or
+        HttpStatusCode.PermanentRedirect;
+
+    private async Task<long?> ProbeAssetLengthAsync(Uri assetUri, CancellationToken cancellationToken)
+    {
+        using HttpRequestMessage request = CreateRequest(
+            assetUri,
+            "application/octet-stream",
+            HttpMethod.Head);
+        using HttpResponseMessage response = await _httpClient.SendAsync(
+            request,
+            HttpCompletionOption.ResponseHeadersRead,
+            cancellationToken).ConfigureAwait(false);
+        response.EnsureSuccessStatusCode();
+        ValidateAssetResponseUri(response.RequestMessage?.RequestUri ?? assetUri);
+        return response.Content.Headers.ContentLength;
+    }
+
+    private bool TryExtractReleaseTag(Uri uri, out string tagName)
+    {
+        tagName = string.Empty;
+        if (!uri.Scheme.Equals(Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) ||
+            !uri.Host.Equals("github.com", StringComparison.OrdinalIgnoreCase) ||
+            !uri.AbsolutePath.StartsWith(_repositoryReleasePrefix, StringComparison.OrdinalIgnoreCase) ||
+            !string.IsNullOrEmpty(uri.Query) ||
+            !string.IsNullOrEmpty(uri.Fragment))
+        {
+            return false;
+        }
+
+        string candidate = Uri.UnescapeDataString(uri.AbsolutePath[_repositoryReleasePrefix.Length..]);
+        if (string.IsNullOrWhiteSpace(candidate) || candidate.Contains('/'))
+        {
+            return false;
+        }
+
+        tagName = candidate;
+        return true;
     }
 
     private async Task<byte[]> DownloadExpectedHashAsync(
@@ -372,19 +567,7 @@ public sealed class GitHubApplicationUpdateService : IApplicationUpdateService
 
     private void ValidateReleasePageUri(Uri uri, Version expectedVersion)
     {
-        bool validRepositoryPath = uri.AbsolutePath.StartsWith(
-            _repositoryReleasePrefix,
-            StringComparison.OrdinalIgnoreCase);
-        string tagName = validRepositoryPath
-            ? Uri.UnescapeDataString(uri.AbsolutePath[_repositoryReleasePrefix.Length..])
-            : string.Empty;
-        if (!uri.Scheme.Equals(Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) ||
-            !uri.Host.Equals("github.com", StringComparison.OrdinalIgnoreCase) ||
-            !validRepositoryPath ||
-            string.IsNullOrWhiteSpace(tagName) ||
-            tagName.Contains('/') ||
-            !string.IsNullOrEmpty(uri.Query) ||
-            !string.IsNullOrEmpty(uri.Fragment) ||
+        if (!TryExtractReleaseTag(uri, out string tagName) ||
             !ParseStableVersion(tagName).Equals(expectedVersion))
         {
             throw new InvalidDataException(

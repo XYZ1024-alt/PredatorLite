@@ -13,6 +13,10 @@ public sealed class GitHubApplicationUpdateServiceTests
         "https://api.github.com/repos/XYZ1024-alt/PredatorLite/releases/latest",
         UriKind.Absolute);
 
+    private static readonly Uri WebLatestReleaseUri = new(
+        "https://github.com/XYZ1024-alt/PredatorLite/releases/latest",
+        UriKind.Absolute);
+
     [Fact]
     public async Task NewStableReleaseSelectsInstallerAndChecksumAssets()
     {
@@ -258,6 +262,278 @@ public sealed class GitHubApplicationUpdateServiceTests
                     installerSize: 1,
                     installerHash: new string('0', 64),
                     releasePageUrl: "https://example.com/XYZ1024-alt/PredatorLite/releases/tag/v1.1.0")),
+                directory);
+
+            await Assert.ThrowsAsync<InvalidDataException>(
+                () => service.CheckAsync(new Version(1, 0, 2, 0)));
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task RateLimitedApiFallsBackToWebRedirectAndDownloadsVerifiedInstaller()
+    {
+        string directory = CreateTempDirectory();
+        try
+        {
+            byte[] installer = Encoding.UTF8.GetBytes("rate-limited-fallback-installer");
+            string hash = Convert.ToHexString(SHA256.HashData(installer));
+            string installerName = "PredatorLite-Setup-1.3.1-win-x64.exe";
+            Uri releasePageUri = new("https://github.com/XYZ1024-alt/PredatorLite/releases/tag/v1.3.1");
+            Uri installerUri = new($"https://github.com/XYZ1024-alt/PredatorLite/releases/download/v1.3.1/{installerName}");
+            Uri checksumUri = new($"https://github.com/XYZ1024-alt/PredatorLite/releases/download/v1.3.1/{installerName}.sha256");
+            string checksumText = $"{hash}  {installerName}\r\n";
+
+            using GitHubApplicationUpdateService service = CreateService(
+                new StubHttpMessageHandler(request =>
+                {
+                    if (request.RequestUri == LatestReleaseUri)
+                    {
+                        HttpResponseMessage limited = new(HttpStatusCode.Forbidden);
+                        limited.Headers.TryAddWithoutValidation("X-RateLimit-Remaining", "0");
+                        limited.Headers.TryAddWithoutValidation(
+                            "X-RateLimit-Reset",
+                            DateTimeOffset.UtcNow.AddMinutes(30).ToUnixTimeSeconds().ToString(System.Globalization.CultureInfo.InvariantCulture));
+                        return limited;
+                    }
+
+                    if (request.Method == HttpMethod.Head && request.RequestUri == WebLatestReleaseUri)
+                    {
+                        return new HttpResponseMessage(HttpStatusCode.OK)
+                        {
+                            RequestMessage = new HttpRequestMessage(HttpMethod.Head, releasePageUri)
+                        };
+                    }
+
+                    if (request.Method == HttpMethod.Head && request.RequestUri == installerUri)
+                    {
+                        ByteArrayContent headContent = new([]);
+                        headContent.Headers.ContentLength = installer.Length;
+                        return new HttpResponseMessage(HttpStatusCode.OK)
+                        {
+                            RequestMessage = new HttpRequestMessage(
+                                HttpMethod.Head,
+                                new Uri($"https://release-assets.githubusercontent.com/{installerName}")),
+                            Content = headContent
+                        };
+                    }
+
+                    if (request.Method == HttpMethod.Head && request.RequestUri == checksumUri)
+                    {
+                        ByteArrayContent headContent = new([]);
+                        headContent.Headers.ContentLength = Encoding.ASCII.GetByteCount(checksumText);
+                        return new HttpResponseMessage(HttpStatusCode.OK)
+                        {
+                            RequestMessage = new HttpRequestMessage(
+                                HttpMethod.Head,
+                                new Uri($"https://release-assets.githubusercontent.com/{installerName}.sha256")),
+                            Content = headContent
+                        };
+                    }
+
+                    if (request.Method == HttpMethod.Get && request.RequestUri == checksumUri)
+                    {
+                        return new HttpResponseMessage(HttpStatusCode.OK)
+                        {
+                            Content = new StringContent(checksumText, Encoding.ASCII)
+                        };
+                    }
+
+                    if (request.Method == HttpMethod.Get && request.RequestUri == installerUri)
+                    {
+                        return new HttpResponseMessage(HttpStatusCode.OK)
+                        {
+                            Content = new ByteArrayContent(installer)
+                        };
+                    }
+
+                    throw new InvalidOperationException($"Unexpected request: {request.Method} {request.RequestUri}");
+                }),
+                directory);
+
+            ApplicationUpdateCheckResult result = await service.CheckAsync(new Version(1, 3, 0, 0));
+
+            ApplicationUpdate update = Assert.IsType<ApplicationUpdate>(result.Update);
+            Assert.True(result.IsUpdateAvailable);
+            Assert.Equal(new Version(1, 3, 1, 0), result.LatestVersion);
+            Assert.Equal(installerName, update.InstallerFileName);
+            Assert.Equal(installer.Length, update.InstallerSize);
+            Assert.Null(update.InstallerDigest);
+            Assert.Equal(releasePageUri, update.ReleasePageUri);
+            Assert.Equal(installerUri, update.InstallerDownloadUri);
+            Assert.Equal(checksumUri, update.ChecksumDownloadUri);
+
+            string downloadedPath = await service.DownloadInstallerAsync(update);
+            Assert.Equal(installer, await File.ReadAllBytesAsync(downloadedPath));
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task RateLimitBackoffSkipsApiOnSubsequentChecksAndHandlesDirectRedirectLocation()
+    {
+        string directory = CreateTempDirectory();
+        try
+        {
+            int apiCallCount = 0;
+            int webCallCount = 0;
+            using GitHubApplicationUpdateService service = CreateService(
+                new StubHttpMessageHandler(request =>
+                {
+                    if (request.RequestUri == LatestReleaseUri)
+                    {
+                        apiCallCount++;
+                        HttpResponseMessage limited = new(HttpStatusCode.TooManyRequests);
+                        limited.Headers.RetryAfter = new System.Net.Http.Headers.RetryConditionHeaderValue(
+                            TimeSpan.FromMinutes(15));
+                        return limited;
+                    }
+
+                    if (request.Method == HttpMethod.Head && request.RequestUri == WebLatestReleaseUri)
+                    {
+                        webCallCount++;
+                        HttpResponseMessage redirect = new(HttpStatusCode.Found);
+                        redirect.Headers.Location = new Uri(
+                            "https://github.com/XYZ1024-alt/PredatorLite/releases/tag/v1.0.2");
+                        return redirect;
+                    }
+
+                    throw new InvalidOperationException($"Unexpected request: {request.Method} {request.RequestUri}");
+                }),
+                directory);
+
+            ApplicationUpdateCheckResult first = await service.CheckAsync(new Version(1, 0, 2, 0));
+            ApplicationUpdateCheckResult second = await service.CheckAsync(new Version(1, 0, 2, 0));
+
+            Assert.False(first.IsUpdateAvailable);
+            Assert.False(second.IsUpdateAvailable);
+            Assert.Equal(new Version(1, 0, 2, 0), first.LatestVersion);
+            Assert.Equal(1, apiCallCount);
+            Assert.Equal(2, webCallCount);
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task WebRedirectFallbackRejectsUntrustedHost()
+    {
+        string directory = CreateTempDirectory();
+        try
+        {
+            using GitHubApplicationUpdateService service = CreateService(
+                new StubHttpMessageHandler(request =>
+                {
+                    if (request.RequestUri == LatestReleaseUri)
+                    {
+                        return new HttpResponseMessage(HttpStatusCode.Forbidden);
+                    }
+
+                    return new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        RequestMessage = new HttpRequestMessage(
+                            HttpMethod.Head,
+                            new Uri("https://example.com/XYZ1024-alt/PredatorLite/releases/tag/v1.1.0"))
+                    };
+                }),
+                directory);
+
+            await Assert.ThrowsAsync<InvalidDataException>(
+                () => service.CheckAsync(new Version(1, 0, 2, 0)));
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task WebRedirectFallbackRejectsPrereleaseTag()
+    {
+        string directory = CreateTempDirectory();
+        try
+        {
+            using GitHubApplicationUpdateService service = CreateService(
+                new StubHttpMessageHandler(request =>
+                {
+                    if (request.RequestUri == LatestReleaseUri)
+                    {
+                        return new HttpResponseMessage(HttpStatusCode.Forbidden);
+                    }
+
+                    return new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        RequestMessage = new HttpRequestMessage(
+                            HttpMethod.Head,
+                            new Uri("https://github.com/XYZ1024-alt/PredatorLite/releases/tag/v1.1.0-rc.1"))
+                    };
+                }),
+                directory);
+
+            await Assert.ThrowsAsync<InvalidDataException>(
+                () => service.CheckAsync(new Version(1, 0, 2, 0)));
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task WebRedirectFallbackRejectsMissingInstallerContentLength()
+    {
+        string directory = CreateTempDirectory();
+        try
+        {
+            string installerName = "PredatorLite-Setup-1.1.0-win-x64.exe";
+            Uri releasePageUri = new("https://github.com/XYZ1024-alt/PredatorLite/releases/tag/v1.1.0");
+            Uri installerUri = new($"https://github.com/XYZ1024-alt/PredatorLite/releases/download/v1.1.0/{installerName}");
+            Uri checksumUri = new($"https://github.com/XYZ1024-alt/PredatorLite/releases/download/v1.1.0/{installerName}.sha256");
+
+            using GitHubApplicationUpdateService service = CreateService(
+                new StubHttpMessageHandler(request =>
+                {
+                    if (request.RequestUri == LatestReleaseUri)
+                    {
+                        return new HttpResponseMessage(HttpStatusCode.Forbidden);
+                    }
+
+                    if (request.RequestUri == WebLatestReleaseUri)
+                    {
+                        return new HttpResponseMessage(HttpStatusCode.OK)
+                        {
+                            RequestMessage = new HttpRequestMessage(HttpMethod.Head, releasePageUri)
+                        };
+                    }
+
+                    if (request.RequestUri == installerUri)
+                    {
+                        return new HttpResponseMessage(HttpStatusCode.OK)
+                        {
+                            Content = new StreamContent(Stream.Null)
+                        };
+                    }
+
+                    if (request.RequestUri == checksumUri)
+                    {
+                        ByteArrayContent content = new([]);
+                        content.Headers.ContentLength = 104;
+                        return new HttpResponseMessage(HttpStatusCode.OK)
+                        {
+                            Content = content
+                        };
+                    }
+
+                    throw new InvalidOperationException($"Unexpected request: {request.RequestUri}");
+                }),
                 directory);
 
             await Assert.ThrowsAsync<InvalidDataException>(
